@@ -361,6 +361,7 @@ function prescription(e) {
   const reps = e.targetReps ?? (e.repMin === e.repMax ? e.repMin : e.repMin + '–' + e.repMax);
   return e.sets + ' × ' + reps + (e.timed ? ' sec' : ' reps') + ' @ ' + loadText(e) + (e.percent ? ' · ' + Math.round(e.percent * 100) + '% e1RM base' : '');
 }
+function libInfo(e) { return D.exercises.find(x => x.exercise === e.exercise) || {}; }
 function demo(e) {
   const url = safeURL(e.videoURL) || safeURL(D.exercises.find(x => x.exercise === e.exercise)?.videoURL);
   return url ? ' · <a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">Demo video ↗</a>' : '';
@@ -825,7 +826,7 @@ function workoutView(id) {
     '<section class="card"><div class="row spread"><div class="row">' + button(clock.started ? 'Pause' : 'Start timer', 'stopwatch', id) + '<span class="clock" id="stopwatch">0:00</span>' + button('Reset', 'resetClock', id) + '</div><div>Rest <span class="clock" id="restClock">Ready</span></div></div></section>' +
     '<section class="card"><h2>Warm-up</h2><p>' + esc(w.warmup) + '</p>' + (w.methodNote ? '<p class="muted">' + esc(w.methodNote) + '</p>' : '') + '</section>' +
     w.exercises.map((e, i) => '<article class="card"><h2>' + esc((e.group ? e.group + ' · ' : '') + e.exercise) + '</h2><p><b>' + esc(prescription(e)) + '</b>' + demo(e) + '</p><p class="muted">' + esc(e.tempo) + ' · ' + esc(e.rest) + ' sec rest</p>' +
-      (e.instructions ? '<details><summary>How to do it</summary><p>' + esc(e.instructions) + '</p><p><small>Easier: ' + esc(e.regression) + ' · Harder: ' + esc(e.progression) + '</small></p></details>' : '') +
+      ((e.instructions || libInfo(e).instructions) ? '<details><summary>How to do it</summary><p>' + esc(e.instructions || libInfo(e).instructions) + '</p><p><small>Easier: ' + esc(e.regression) + ' · Harder: ' + esc(e.progression) + '</small></p></details>' : '') +
       Array.from({ length: e.sets }, (_, j) => setRow(s, e, i, j + 1)).join('') + '</article>').join('') +
     '<section class="card"><h2>Cool-down</h2><p>' + esc(w.cooldown) + '</p></section>';
 }
@@ -1000,7 +1001,7 @@ function clientProgram() {
   return head('My program', 'Your complete weekly plan. Tap “Demo video” to see each exercise.') + '<div class="goal"><small>Your goal</small><b>' + esc(c.goal || '') + '</b></div>' +
     list.map((b, idx) => { const plan = definition(b); return '<details class="card"' + (!idx ? ' open' : '') + '><summary><b>Block ' + b.blockNumber + '</b> · from ' + esc(niceDate(b.startDate)) + ' · ' + b.weeks + ' weeks</summary><p>' + esc(plan.blockGoal) + '</p>' + button('Download / print', 'printProgram', b.id) +
       '<div class="grid" style="margin-top:12px">' + plan.days.map(day => '<section class="card"><div class="row spread"><h3>' + esc(day.label + (day.focus ? ' · ' + day.focus : '')) + '</h3>' + (!idx ? button('Start workout', 'startWorkout', b.blockNumber + '|' + day.label, 'primary') : '') + '</div><p><small>' + esc(day.warmup) + '</small></p>' +
-        day.exercises.map(e => '<div class="line"><strong>' + esc((e.group ? e.group + ' · ' : '') + e.exercise) + '</strong><p>' + esc(prescription(e)) + ' · ' + esc(e.rest) + ' sec rest' + demo(e) + '</p><small>' + esc(e.tempo) + '</small>' + (e.instructions ? '<details><summary>How to do it</summary><p>' + esc(e.instructions) + '</p></details>' : '') + '</div>').join('') +
+        day.exercises.map(e => '<div class="line"><strong>' + esc((e.group ? e.group + ' · ' : '') + e.exercise) + '</strong><p>' + esc(prescription(e)) + ' · ' + esc(e.rest) + ' sec rest' + demo(e) + '</p><small>' + esc(e.tempo) + '</small>' + ((e.instructions || libInfo(e).instructions) ? '<details><summary>How to do it</summary><p>' + esc(e.instructions || libInfo(e).instructions) + '</p></details>' : '') + '</div>').join('') +
         '<p class="line"><small>' + esc(day.cooldown) + '</small></p></section>').join('') + '</div></details>'; }).join('');
 }
 function clientWorkouts() {
