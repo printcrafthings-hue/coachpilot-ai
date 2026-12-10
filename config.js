@@ -3,5 +3,5 @@
 window.COACHPILOT_CONFIG = {
   supabaseUrl: 'https://ybxhlhyxcueuzxvvvvil.supabase.co',
   supabaseKey: 'sb_publishable_epcJTwpJ1pcINzYMe8xi8A_zBBICZjQ',
-  appVersion: '0.7.2'
+  appVersion: '0.7.3'
 };

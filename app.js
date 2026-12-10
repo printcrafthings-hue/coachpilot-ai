@@ -1023,6 +1023,19 @@ document.addEventListener('submit', async e => {
 window.addEventListener('online', () => { notify('Back online.'); refresh(); });
 window.addEventListener('offline', () => notify('You are offline. Changes can’t be saved until you reconnect.', true));
 
+// Auto-update: if a newer version is published, reload once so phones never run stale code.
+async function checkForUpdate() {
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    const { version } = await r.json();
+    if (version && version !== C.appVersion && !sessionStorage.getItem('cp-reloaded-' + version)) {
+      sessionStorage.setItem('cp-reloaded-' + version, '1');
+      location.replace(location.pathname + '?v=' + encodeURIComponent(version) + location.hash);
+    }
+  } catch { /* offline or blocked: keep running */ }
+}
+if (!linkTokens) checkForUpdate();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !linkTokens) checkForUpdate(); });
 if (linkError) { history.replaceState(null, '', location.pathname); setTimeout(() => notify(linkError.replace(/\+/g, ' ') + '. Ask your coach for a new link.', true), 300); }
 boot();
 })();
