@@ -32,6 +32,14 @@ Date: 2026-12-10 · Supabase project `coachpilot-ai` (`ybxhlhyxcueuzxvvvvil`) ·
 
 Supabase security advisor: only notices for the 3 intentional RPCs (`cp_create_workspace`, `cp_client_confirm`, `cp_revoke_client`), each of which checks the caller. RLS helper functions were moved out of the public API to the `cp_private` schema.
 
+## 2b. Fixes after live testing (V0.7.2)
+
+| Issue | Fix |
+|---|---|
+| Invite opened in Messenger: password save failed (“Auth session missing”) | Storage fallback for in-app browsers; tokens kept to restore the session; cache-busting so phones load the new version |
+| Reset-password emails never reach clients (free Supabase email only sends to the project team) | Coach can set a client’s temporary password from the client page; clients told to ask their coach |
+| Account-takeover risk: a coach could add someone else’s email as a client and get a login link or set its password | Edge Function only acts on a new account or one already linked to that same client, never on coaches or other workspaces’ clients; `user_id` / `access_status` can no longer be changed by coaches (column privileges, verified: DENIED); changing a client email unlinks the old login |
+
 ## 3. App tests (headless Chrome, iPhone-size 390×844 and desktop 1280×860)
 
 Run against an in-memory stand-in for Supabase, because this build environment can't reach supabase.co. Result: **no JavaScript errors** across the full flow: sign in → create workspace → add client → add 12 credits → create invite link → generate program → edit and swap exercise → approve → book 3 weekly sessions → open workout → log a set → check-in → check in session (credits 12 → 11) → library search → habit toggle → settings/audit → sign out → client sign in → client home, program, workout, habits, progress, desktop layout.

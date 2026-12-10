@@ -400,7 +400,7 @@ function authView(mode = 'signin') {
       '<button class="primary" style="width:100%">Sign in</button><p style="margin-top:10px"><button type="button" class="linkish" data-auth="forgot" style="border:0;background:none;padding:0;color:#08703d">Forgot password?</button></p></form>',
     signup: '<form id="authForm" data-mode="signup" class="card"><p class="muted">For coaches. Clients get a private invite link from their coach.</p>' + field('Your name', 'name', '', 'text', 'required maxlength="120" autocomplete="name"') +
       field('Email', 'email', '', 'email', 'required autocomplete="email"') + field('Password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"') + '<button class="primary" style="width:100%">Create coach account</button></form>',
-    forgot: '<form id="authForm" data-mode="forgot" class="card"><p>Enter your email. We will send a link to set a new password.</p>' + field('Email', 'email', '', 'email', 'required autocomplete="email"') + '<button class="primary" style="width:100%">Send reset link</button><p style="margin-top:10px"><button type="button" data-auth="signin">Back to sign in</button></p></form>',
+    forgot: '<form id="authForm" data-mode="forgot" class="card"><p><b>Clients:</b> ask your coach to set a new password for you.</p><p><b>Coaches:</b> enter your email and we’ll send a reset link.</p>' + field('Email', 'email', '', 'email', 'required autocomplete="email"') + '<button class="primary" style="width:100%">Send reset link</button><p style="margin-top:10px"><button type="button" data-auth="signin">Back to sign in</button></p></form>',
     setpw: '<form id="authForm" data-mode="setpw" class="card"><p>' + (linkType === 'invite' ? 'Welcome! Create a password so you can sign in on any device.' : 'Set your new password.') + '</p>' +
       field('New password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"') + field('Repeat password', 'password2', '', 'password', 'required minlength="8" autocomplete="new-password"') + '<button class="primary" style="width:100%">Save password</button>' +
       (linkType === 'magiclink' ? '<p style="margin-top:10px"><button type="button" data-action="skipPassword" style="width:100%">Skip for now</button></p>' : '') + '</form>'
@@ -548,7 +548,7 @@ function clientDetail(id) {
       (ledger.length ? '<details><summary>Recent credit history</summary>' + ledger.map(r => '<p class="line"><small>' + esc(r.created_at.slice(0, 10)) + ' · ' + esc(r.service) + ' · <b>' + (r.change > 0 ? '+' : '') + r.change + '</b> · ' + esc(r.reason) + '</small></p>').join('') + '</details>' : '') + '</section>' +
     '<section class="card"><h2>Client access</h2><p>Status: <span class="tag">' + esc(c.access_status.replace('_', ' ')) + '</span></p><p class="muted"><small>' + esc(c.email || 'Add an email to invite this client.') + '</small></p>' +
       '<p class="muted"><small>You can manage this client fully before they activate their account.</small></p><div class="row">' +
-      (c.email ? button(c.access_status === 'not_invited' ? 'Create invite link' : 'Resend access link', 'invite', id, 'primary') : '') + (['active', 'invited'].includes(c.access_status) ? button('Revoke access', 'revoke', id, 'danger') : '') + '</div></section>' +
+      (c.email ? button('Set login password', 'setClientPassword', id, 'primary') + button(c.access_status === 'not_invited' ? 'Create invite link' : 'Resend access link', 'invite', id) : '') + (['active', 'invited'].includes(c.access_status) ? button('Revoke access', 'revoke', id, 'danger') : '') + '</div></section>' +
     '<section class="card"><h2>Coach-only notes</h2>' + (p ? [['Limitations', p.limitations], ['Health considerations', p.health_notes], ['Assessment & history', p.assessment], ['Mobile', p.mobile]].map(([a, b]) => '<p><b>' + a + '</b><br>' + esc(b || 'Not recorded') + '</p>').join('') + button('Edit notes', 'editClient', id) : '<div class="loading"><span class="spin"></span>Loading…</div>') +
       '<p class="muted"><small>Clients can never see these notes.</small></p></section>' +
     '<section class="card"><h2>Profile</h2><p><b>Equipment</b><br>' + esc(equipmentList(c).join(', ') || 'Bodyweight') + '</p><p><b>Training age</b><br>' + c.trainingAgeMonths + ' months with coach</p><p><b>Start date</b><br>' + esc(c.startDate) + '</p><div class="row">' + button('Habits', 'gotoHabits', id) + button('Book session', 'bookFor', id) + '</div></section>' +
@@ -572,7 +572,6 @@ function editClient(id) {
     if (!name) throw new Error('Enter a client name.');
     const row = { workspace_id: S.ws.id, name, email: textValue(v.email, 200).toLowerCase() || null, goal: textValue(v.goal, 200), level: v.level, phase: textValue(v.phase, 60),
       days_per_week: number(v.daysPerWeek, 3), session_minutes: number(v.sessionMinutes, 60), training_age_months: number(v.trainingAgeMonths), start_date: v.startDate, status: v.status, equipment: f.getAll('equipment') };
-    if (id && old.email && row.email !== old.email && old.access_status !== 'not_invited') row.access_status = 'not_invited';
     const saved = id ? await q(sb.from('coachpilot_clients').update(row).eq('id', id).select().single()) : await q(sb.from('coachpilot_clients').insert(row).select().single());
     await q(sb.from('coachpilot_client_private').upsert({ client_id: saved.id, workspace_id: S.ws.id, limitations: textValue(v.limitations, 2000), health_notes: textValue(v.health_notes, 4000), assessment: textValue(v.assessment, 4000), mobile: textValue(v.mobile, 40), updated_at: new Date().toISOString() }));
     if (!id) await q(sb.from('coachpilot_habits').insert(defaultHabits.map((n, i) => ({ workspace_id: S.ws.id, client_id: saved.id, name: n, sort: i }))));
@@ -602,6 +601,28 @@ async function inviteClient(id) {
   const text = 'Hi ' + c.name.split(' ')[0] + '! Welcome to ' + (S.ws.name || 'CoachPilot') + '. Open this private link (best in Safari or Chrome) to set your password and see your program, sessions and progress:\n' + data.link + '\nThe link works once. – Coach';
   modal('Invite link ready', '<p>Send this message to ' + esc(c.name) + ' by Messenger, Viber, SMS or email. Don’t post it publicly: anyone with the link can open this client’s account until it is used.</p><label>Message<textarea readonly style="min-height:170px">' + esc(text) + '</textarea></label><div class="row">' + button('Copy message', 'copyText', '', 'primary') + '</div>', null);
   $('dialog').querySelector('[data-action=copyText]').onclick = () => copy(text);
+}
+
+function suggestPassword() {
+  const words = ['Strong', 'Lift', 'Move', 'Squat', 'Power', 'Steady', 'Active', 'Coach'];
+  const a = new Uint32Array(3); crypto.getRandomValues(a);
+  return words[a[0] % words.length] + words[a[1] % words.length] + String(1000 + a[2] % 9000);
+}
+function setClientPassword(id) {
+  const c = client(id);
+  modal('Set login password', '<p>Choose a temporary password for <b>' + esc(c.name) + '</b>. They sign in with their email <b>' + esc(c.email) + '</b> and this password, then can change it in <b>Account</b>.</p>' +
+    '<label>Temporary password (8+ characters)<input name="password" type="text" required minlength="8" maxlength="72" autocomplete="off" value="' + esc(suggestPassword()) + '"></label>', async f => {
+    const password = String(f.get('password') || '');
+    const { data, error } = await sb.functions.invoke('invite-client', { body: { client_id: id, password } });
+    if (error || !data?.ok) { let msg = data?.error || error?.message; try { msg = (await error?.context?.json())?.error || msg; } catch { /* keep */ } throw new Error(msg || 'Could not set the password.'); }
+    await loadAll();
+    const url = location.origin + location.pathname;
+    const text = 'Hi ' + c.name.split(' ')[0] + '! Your ' + (S.ws.name || 'CoachPilot') + ' account is ready.\nOpen: ' + url + '\nEmail: ' + c.email + '\nTemporary password: ' + password + '\nAfter signing in, tap Account → Change password. – Coach';
+    setTimeout(() => {
+      modal('Password set', '<p>Send this to ' + esc(c.name) + ' privately (Messenger, Viber or SMS):</p><label>Message<textarea readonly style="min-height:170px">' + esc(text) + '</textarea></label><div class="row">' + button('Copy message', 'copyText', '', 'primary') + '</div>', null);
+      $('dialog').querySelector('[data-action=copyText]').onclick = () => copy(text);
+    }, 0);
+  }, 'Save password');
 }
 
 // ---------- Coach: Programs ----------
@@ -937,7 +958,7 @@ const actions = {
   retry: () => boot(), skipPassword: () => { history.replaceState(null, '', location.pathname); return boot(); }, sync: () => refresh(false), signOut: async () => { await sb.auth.signOut(); },
   changePassword: () => modal('Change password', field('New password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"'), async f => { await q(sb.auth.updateUser({ password: f.get('password') })); notify('Password changed.'); }),
   goClient: id => go('client/' + id), gotoProgram: id => go('program/' + id), gotoHabits: id => go('habits/' + id), goProgram: () => go('myprogram'),
-  editClient: id => editClient(id), addCredits: id => creditsDialog(id, 1), removeCredits: id => creditsDialog(id, -1), invite: id => inviteClient(id),
+  editClient: id => editClient(id), setClientPassword: id => setClientPassword(id), addCredits: id => creditsDialog(id, 1), removeCredits: id => creditsDialog(id, -1), invite: id => inviteClient(id),
   revoke: async id => { if (!await confirmBox('Revoke ' + client(id).name + '’s access? They will no longer see their program or sessions. Their records stay with you.', 'Revoke', true)) return; await q(sb.rpc('cp_revoke_client', { cid: id })); await loadAll(); notify('Access revoked.'); },
   bookFor: id => editSession('', id), openSession: id => go('workout/' + id), openWorkout: id => go('workout/' + id),
   generate, editExercise, swap: ref => swapExercise(ref), addExercise: ref => swapExercise(ref, true), moveUp: r => changeOrder(r, 'moveUp'), moveDown: r => changeOrder(r, 'moveDown'), deleteExercise: r => changeOrder(r, 'deleteExercise'),
@@ -956,7 +977,7 @@ const actions = {
   backup, loadAudit: async () => { const rows = await q(sb.from('coachpilot_audit_logs').select('*').eq('workspace_id', S.ws.id).order('at', { ascending: false }).limit(25));
     $('audit').innerHTML = rows.map(r => '<p class="line"><small>' + esc(new Date(r.at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })) + ' · ' + esc(r.action) + ' · ' + esc(r.table_name.replace('coachpilot_', '')) + (r.actor === S.user.id ? ' · you' : '') + '</small></p>').join('') || '<p class="muted">No activity yet.</p>'; }
 };
-const noRedraw = new Set(['skipPassword', 'retry', 'sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
+const noRedraw = new Set(['setClientPassword', 'skipPassword', 'retry', 'sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
 document.addEventListener('click', async e => {
   const auth = e.target.closest('[data-auth]'); if (auth) { authView(auth.dataset.auth); return; }
   const nav = e.target.closest('[data-go]'); if (nav) { go(nav.dataset.go); return; }
