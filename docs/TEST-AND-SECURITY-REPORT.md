@@ -1,0 +1,51 @@
+# CoachPilot V0.7 · Testing and security report
+
+Date: 2026-12-10 · Supabase project `coachpilot-ai` (`ybxhlhyxcueuzxvvvvil`) · All test accounts and records were fictional and were rolled back.
+
+## 1. Source audit of V0.6 (`CoachPilot_V06_Client_Test.html`)
+
+| Finding | Severity | Resolution |
+|---|---|---|
+| 10 real client records hardcoded (names, phones, emails, home address, birthdays, body metrics, medical conditions, payments, one minor) | Critical | Not carried over. V0.7 contains no client data; all data lives in Supabase behind login + RLS. The V0.6 file must never be published. |
+| `localStorage.setItem` outside try/catch at startup | High | Crashes in sandboxed previews (ChatGPT/Claude preview), so the page goes blank. V0.7 doesn't use localStorage for data. |
+| Uses `confirm()` dialogs | Medium | Blocked in previews/iframes. V0.7 uses in-page dialogs. |
+| No authentication; Apps Script sync stub with “coach key” stored in browser | High | Replaced by Supabase Auth + RLS. |
+| Client-specific code (`selected==='fa3'`) | Low | Removed. |
+
+## 2. Database security tests (run as real Postgres roles with impersonated users)
+
+| Test | Expected | Result |
+|---|---|---|
+| Coach B reads Coach A clients / private notes / sessions / credits / programs / audit log / workspace | 0 rows | **0 · PASS** (all 7) |
+| Coach B updates or deletes Coach A records | 0 rows | **0 · PASS** |
+| Coach B inserts a client into Coach A workspace | Denied | **Denied by RLS · PASS** |
+| Coach B books a session for Coach A’s client via own workspace | Denied | **Denied by trigger · PASS** |
+| Coach B revokes Coach A’s client | Denied | **Denied · PASS** |
+| Invited client signs up → account linked | active | **active · PASS** |
+| Client sees own record / approved program only / own credits | 1 / 1 / 8 | **PASS** |
+| Client sees coach-only health notes or audit log | 0 | **0 · PASS** |
+| Client logs own sets, confirms own attendance | allowed | **PASS** |
+| Client changes session status / gives self credits / approves draft | denied | **PASS** |
+| Revoked client sees sessions / programs | 0 | **0 · PASS** |
+| Anonymous (no login) reads clients | denied | **permission denied · PASS** |
+| Credit trigger: done −1, cancel +1, no-show −1 | 9 → 10 → 8 | **PASS** |
+
+Supabase security advisor: only notices for the 3 intentional RPCs (`cp_create_workspace`, `cp_client_confirm`, `cp_revoke_client`), each of which checks the caller. RLS helper functions were moved out of the public API to the `cp_private` schema.
+
+## 3. App tests (headless Chrome, iPhone-size 390×844 and desktop 1280×860)
+
+Run against an in-memory stand-in for Supabase, because this build environment can't reach supabase.co. Result: **no JavaScript errors** across the full flow: sign in → create workspace → add client → add 12 credits → create invite link → generate program → edit and swap exercise → approve → book 3 weekly sessions → open workout → log a set → check-in → check in session (credits 12 → 11) → library search → habit toggle → settings/audit → sign out → client sign in → client home, program, workout, habits, progress, desktop layout.
+
+## 4. Not yet verified (needs the live site)
+
+- Real sign-in, email confirmation and password-reset emails against live Supabase
+- Invite link round trip on a phone
+- Cross-device sync on two real devices
+- iPhone Safari / Android Chrome hardware checks
+- Print → Save as PDF on iOS
+
+## 5. Known limitations
+
+- Supabase’s built-in email sender only delivers to the project team’s own addresses and is rate-limited (a few per hour). Coach sign-up and password-reset emails work for the owner; for other coaches set up custom SMTP (e.g. Resend, free tier) in Auth settings. Client access uses copy-and-send invite links, so it doesn't depend on email.
+- No automatic backups on the free plan; use the JSON backup.
+- Invoices, payments, nutrition and AI food photos are Phase 2.

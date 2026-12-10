@@ -1,0 +1,992 @@
+'use strict';
+/* CoachPilot AI · V0.7 (Supabase edition)
+ * Coach and client app on Supabase Auth + Postgres with Row Level Security.
+ * No client records live in this file. All data is loaded after sign-in and filtered by the database. */
+(() => {
+// Read the auth link type before supabase-js consumes the URL hash.
+const hashParams = new URLSearchParams(location.hash.slice(1));
+const linkType = hashParams.get('type') || new URLSearchParams(location.search).get('type') || '';
+const linkError = hashParams.get('error_description') || new URLSearchParams(location.search).get('error_description') || '';
+const C = window.COACHPILOT_CONFIG;
+const sb = window.supabase.createClient(C.supabaseUrl, C.supabaseKey, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit' }
+});
+
+// ---------- Utilities ----------
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const textValue = (v, max = 250) => String(v ?? '').trim().slice(0, max);
+const number = (n, f = 0) => (n === '' || n === null || n === undefined || !Number.isFinite(Number(n))) ? f : Number(n);
+const round = n => Math.round(n * 100) / 100;
+const oneRM = l => round(number(l.weightKg) * (1 + number(l.reps) / 30));
+const titleCase = s => String(s || '').replace(/^./, c => c.toUpperCase());
+const dateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' });
+function manilaDate(d = new Date()) { const p = Object.fromEntries(dateFmt.formatToParts(d).map(x => [x.type, x.value])); return p.year + '-' + p.month + '-' + p.day; }
+const shift = (v, n) => new Date(Date.parse(v + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const days = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 86400000);
+const when = (d, t) => Date.parse(d + 'T' + (t || '00:00') + '+08:00');
+const weekday = d => new Date(d + 'T12:00:00Z').getUTCDay();
+const mondayOf = d => shift(d, -((weekday(d) + 6) % 7));
+function timeText(t) { const [h, m] = String(t || '00:00').split(':'); return (Number(h) % 12 || 12) + (m === '00' ? '' : ':' + m) + (Number(h) < 12 ? ' AM' : ' PM'); }
+function niceDate(d) { return new Intl.DateTimeFormat('en-PH', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(d + 'T00:00:00Z')); }
+function safeURL(v) { try { const u = new URL(v); return u.protocol === 'https:' ? u.href : ''; } catch { return ''; } }
+function friendly(error) {
+  const m = String(error?.message || error || 'Something went wrong.');
+  if (/row-level security|permission denied/i.test(m)) return 'You do not have access to that record.';
+  if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'No connection. Check your internet and try again.';
+  if (/JWT|session/i.test(m) && /expired|invalid/i.test(m)) return 'Your session expired. Sign in again.';
+  if (/duplicate key.*email/i.test(m)) return 'That email is already used by another client in your workspace.';
+  if (/duplicate key/i.test(m)) return 'That record already exists.';
+  if (/Invalid login credentials/i.test(m)) return 'Wrong email or password.';
+  return m;
+}
+async function q(promise) { const { data, error } = await promise; if (error) throw new Error(friendly(error)); return data; }
+
+let toastTimer;
+function notify(message, isError = false) {
+  const t = $('toast'); t.textContent = message; t.className = isError ? 'err' : '';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.textContent = ''; }, isError ? 7000 : 4000);
+}
+
+// ---------- Constants (from V0.6) ----------
+const services = ['Home Service', 'Online Coaching', 'Recovery Services'];
+const home = services[0], online = services[1], recovery = services[2];
+const tools = ['Dumbbells', 'Kettlebells', 'Bands', 'Bench', 'Mat', 'Chair', 'Barbell'];
+const goals = ['Fat loss', 'Strength', 'Muscle tone', 'Longevity & pain-free movement'];
+const levels = ['Beginner', 'Intermediate', 'Advanced', 'Long-term client (1+ year)'];
+const statuses = ['booked', 'done', 'late-cancel', 'no-show', 'cancelled'];
+const dayTypes = ['progression', 'recovery', 'deload', 'return'];
+const patterns = ['Squat', 'Hinge', 'Push', 'Pull', 'Single leg', 'Carry', 'Core'];
+const defaultHabits = ['Water intake', 'Protein every meal', 'Daily steps', 'Sleep 7+ hours', 'Workout', 'Recovery', 'Personal development'];
+
+// ---------- State ----------
+const S = { session: null, user: null, mode: 'loading', ws: null, me: null, lastSync: '' };
+const D = { clients: [], priv: {}, programs: [], sessions: [], logs: [], checkIns: [], ledger: [], exercises: [], habits: [], habitLogs: [], audit: [] };
+let selected = '', habitWeek = mondayOf(manilaDate()), sessionFilter = { client: '', date: '' }, libraryFilter = { q: '', p: '' }, memberSearch = '';
+const clocks = new Map();
+
+// Adapters: database rows → the shapes the V0.6 coaching engine uses.
+const mapClient = r => ({ ...r, clientId: r.id, daysPerWeek: r.days_per_week, sessionMinutes: r.session_minutes, trainingAgeMonths: r.training_age_months, startDate: r.start_date });
+const mapSession = r => ({ ...r, sessionId: r.id, clientId: r.client_id, program: r.service, date: r.session_date, time: String(r.session_time).slice(0, 5), blockNumber: r.block_number, dayLabel: r.day_label, dayType: r.day_type, creditCharged: r.credit_charged });
+const mapLog = r => ({ ...r, sessionId: r.session_id, clientId: r.client_id, setNo: r.set_no, weightKg: r.weight_kg, done: r.done });
+const mapCheck = r => ({ ...r, sessionId: r.session_id, clientId: r.client_id, painNote: r.pain_note, timestamp: r.created_at });
+const mapProgram = r => ({ ...r, clientId: r.client_id, blockNumber: r.block_number, startDate: r.start_date });
+const mapExercise = r => ({ ...r, exercise: r.name, movementPattern: r.movement_pattern, equipment: (r.equipment || []).join(', '), tags: (r.tags || []).join(' '), videoURL: r.video_url });
+
+const client = id => D.clients.find(c => c.clientId === id);
+const session = id => D.sessions.find(s => s.sessionId === id);
+const ordered = rows => rows.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+const serviceOf = row => row.program || home;
+const limitationsOf = c => (D.priv[c?.clientId]?.limitations || '');
+function credits(id, program = home) { return D.ledger.filter(r => r.client_id === id && r.service === program).reduce((t, r) => t + number(r.change), 0); }
+
+// ---------- Data loading ----------
+async function loadAll() {
+  const since = shift(manilaDate(), -400);
+  if (S.mode === 'coach') {
+    const ws = S.ws.id;
+    const [clients, programs, sessions, logs, checks, ledger, exercises, habits, habitLogs] = await Promise.all([
+      q(sb.from('coachpilot_clients').select('*').eq('workspace_id', ws).order('name')),
+      q(sb.from('coachpilot_programs').select('*').eq('workspace_id', ws).order('block_number')),
+      q(sb.from('coachpilot_sessions').select('*').eq('workspace_id', ws).gte('session_date', since).order('session_date')),
+      q(sb.from('coachpilot_workout_logs').select('*').eq('workspace_id', ws).gte('logged_at', since).limit(10000)),
+      q(sb.from('coachpilot_check_ins').select('*').eq('workspace_id', ws).gte('created_at', since).order('created_at')),
+      q(sb.from('coachpilot_credit_ledger').select('*').eq('workspace_id', ws).order('created_at')),
+      q(sb.from('coachpilot_exercises').select('*').order('name')),
+      q(sb.from('coachpilot_habits').select('*').eq('workspace_id', ws).order('sort')),
+      q(sb.from('coachpilot_habit_logs').select('*').eq('workspace_id', ws).gte('log_date', shift(manilaDate(), -120)))
+    ]);
+    Object.assign(D, { clients: clients.map(mapClient), programs: programs.map(mapProgram), sessions: sessions.map(mapSession), logs: logs.map(mapLog),
+      checkIns: checks.map(mapCheck), ledger, exercises: exercises.map(mapExercise), habits, habitLogs });
+  } else if (S.mode === 'client') {
+    const id = S.me.id;
+    const [clients, programs, sessions, logs, checks, ledger, exercises, habits, habitLogs] = await Promise.all([
+      q(sb.from('coachpilot_clients').select('*').eq('id', id)),
+      q(sb.from('coachpilot_programs').select('*').eq('client_id', id).order('block_number')),
+      q(sb.from('coachpilot_sessions').select('*').eq('client_id', id).gte('session_date', since).order('session_date')),
+      q(sb.from('coachpilot_workout_logs').select('*').eq('client_id', id).limit(5000)),
+      q(sb.from('coachpilot_check_ins').select('*').eq('client_id', id).order('created_at')),
+      q(sb.from('coachpilot_credit_ledger').select('*').eq('client_id', id)),
+      q(sb.from('coachpilot_exercises').select('*').order('name')),
+      q(sb.from('coachpilot_habits').select('*').eq('client_id', id).eq('active', true).order('sort')),
+      q(sb.from('coachpilot_habit_logs').select('*').eq('client_id', id).gte('log_date', shift(manilaDate(), -120)))
+    ]);
+    if (!clients.length) throw new Error('Your access was changed by your coach. Sign in again or contact your coach.');
+    Object.assign(D, { clients: clients.map(mapClient), programs: programs.map(mapProgram), sessions: sessions.map(mapSession), logs: logs.map(mapLog),
+      checkIns: checks.map(mapCheck), ledger, exercises: exercises.map(mapExercise), habits, habitLogs });
+    S.me = clients[0]; selected = id;
+  }
+  S.lastSync = new Date().toISOString();
+}
+async function loadPrivate(id) {
+  const rows = await q(sb.from('coachpilot_client_private').select('*').eq('client_id', id));
+  D.priv[id] = rows[0] || {};
+  return D.priv[id];
+}
+async function refresh(quiet = true) {
+  try { await loadAll(); render(); if (!quiet) notify('Synced.'); }
+  catch (e) { notify(friendly(e), true); }
+}
+// Keep devices in sync: refresh when the app comes back to the foreground and every 60 seconds.
+const busy = () => $('dialog').open || (document.activeElement && document.activeElement.matches('input,textarea,select'));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.user && S.mode !== 'none' && !busy()) refresh(); });
+setInterval(() => { if (document.visibilityState === 'visible' && S.user && (S.mode === 'coach' || S.mode === 'client') && !busy() && !openedWorkoutActive()) refresh(); }, 60000);
+
+// ---------- Exercise engine (ported from V0.6) ----------
+function equipmentList(c) {
+  const aliases = { db: 'Dumbbells', dumbbell: 'Dumbbells', kb: 'Kettlebells', kettlebell: 'Kettlebells', band: 'Bands', 'resistance band': 'Bands' };
+  const raw = Array.isArray(c.equipment) ? c.equipment : String(c.equipment || '').split(',');
+  return raw.map(s => String(s).trim()).filter(Boolean).map(s => aliases[s.toLowerCase()] || tools.find(t => t.toLowerCase() === s.toLowerCase()) || s);
+}
+function alternatives(c, pattern) {
+  const available = equipmentList(c);
+  const notes = limitationsOf(c).toLowerCase();
+  return D.exercises.filter(e => {
+    if (String(e.movementPattern).toLowerCase() !== pattern.toLowerCase()) return false;
+    const required = equipmentList(e).filter(t => !['bodyweight', 'none'].includes(t.toLowerCase()));
+    if (!required.every(t => available.includes(t))) return false;
+    const tags = (e.tags || '').split(' ');
+    if (/knee/.test(notes) && !tags.includes('knee')) return false;
+    if (/back/.test(notes) && !tags.includes('back')) return false;
+    const remaining = notes.replace(/(?:low |lower )?back(?: pain)?|knee(?: pain)?|menopause|none|n\/a|[,.;\s]/g, '');
+    return !remaining || e.gentle === true;
+  });
+}
+const blocks = id => D.programs.filter(p => p.clientId === id).sort((a, b) => a.blockNumber - b.blockNumber);
+const definition = b => b?.plan || null;
+function planFor(s) { const b = blocks(s.clientId).find(x => Number(x.blockNumber) === Number(s.blockNumber)); return definition(b)?.days?.find(d => d.label === s.dayLabel); }
+function repsFor(c) { if (c.goal === 'Strength') return [5, 8]; if (c.goal === 'Muscle tone') return [8, 12]; return [10, 15]; }
+function selectedExercise(e, c) {
+  const [repMin, repMax] = repsFor(c);
+  const timed = /hold|plank|brace|carry|squeeze|quad set|contraction/.test(e.exercise.toLowerCase());
+  const loaded = /Dumbbells|Kettlebells|Barbell/i.test(e.equipment);
+  return { exercise: e.exercise, movementPattern: e.movementPattern, equipment: e.equipment, regression: e.regression, progression: e.progression,
+    videoURL: e.videoURL || '', instructions: e.instructions || '', loaded, timed, sets: c.level === 'Beginner' ? 2 : c.goal === 'Strength' ? 4 : 3,
+    repMin: timed ? 20 : repMin, repMax: timed ? 35 : repMax, rest: c.goal === 'Strength' ? 105 : 60,
+    tempo: timed ? 'Breathe steadily' : /shallow/i.test(e.exercise) ? 'Keep the range shallow and comfortable. Use a stable support.' : 'Lower in 2 seconds, pause, then return with control',
+    targetWeight: null, targetRpe: c.level === 'Beginner' ? 6 : 7 };
+}
+function lastWorking(id, exercise, before) {
+  const list = ordered(D.sessions.filter(s => s.clientId === id && s.status === 'done' && when(s.date, s.time) < before)).reverse();
+  for (const s of list) { const sets = D.logs.filter(l => l.sessionId === s.sessionId && l.exercise === exercise && l.done === true); if (sets.length) return { session: s, sets }; }
+  return null;
+}
+const models = ['Block', 'Daily undulating', 'Conjugate-style'];
+const advancedLevel = c => ['Advanced', levels[3]].includes(c.level) || number(c.trainingAgeMonths) >= 12;
+const methods = ['Coach-selected', 'Superset', 'Tri-set', 'Giant set', 'Cluster sets', 'Rest-pause', 'Drop set', 'Tempo eccentric', 'Isometric hold', 'Contrast pair', 'EMOM', 'AMRAP', 'Density block', 'Unilateral / anti-rotation', 'Loaded carries'];
+const methodNotes = {
+  'Superset': 'A1/A2: complete both movements, then rest.', 'Tri-set': 'A1–A3: complete all three movements, then rest.', 'Giant set': 'A1–A4: complete all four movements, then rest.',
+  'Cluster sets': 'Split the reps in each set into pairs. Pause 15 seconds between pairs, then take the listed rest after the set.',
+  'Rest-pause': 'Last set: rest 20 seconds, then add up to 2 controlled reps if you have at least 2 reps in reserve.',
+  'Drop set': 'Last set: reduce load by about 20% and perform up to 5 controlled reps with at least 2 reps in reserve.',
+  'Tempo eccentric': 'Use the 3-1-1 tempo cue for each rep.', 'Isometric hold': 'Pause for 3 seconds in a stable, comfortable position on each rep.',
+  'Contrast pair': 'A1 strength then A2 low-impact speed work. Reset fully before each round.',
+  'EMOM': 'On the minute for 4 minutes, do up to 5 controlled reps. Rest for the remainder.',
+  'AMRAP': 'Complete as many quality rounds as possible in 4 minutes. Stop each effort with 2 reps in reserve.',
+  'Density block': 'Repeat clean sets for 4 minutes. Take at least 30 seconds of rest between efforts.',
+  'Unilateral / anti-rotation': 'Work one side at a time and resist trunk rotation. Match reps on both sides.', 'Loaded carries': 'Hold or carry the load as prescribed with a steady posture.'
+};
+function e1rmFor(c, e, before) {
+  const logs = D.logs.filter(l => l.clientId === c.clientId && l.exercise === e.exercise && l.done && number(l.reps) <= 15 && session(l.sessionId)?.date < before).map(oneRM);
+  return Math.max(0, ...logs);
+}
+function advancedDay(day, c, numberInBlock, index, model, requestedMethod) {
+  const phase = (numberInBlock - 1) % 3;
+  const goal = ['Strength accumulation', 'Strength intensification', 'Strength realization'][phase];
+  const type = model === 'Daily undulating' ? ['Heavy', 'Moderate', 'Power'][index % 3] : model === 'Conjugate-style' ? (index % 2 ? 'Speed and assistance' : 'Main lift and assistance') : goal;
+  const preferred = requestedMethod && requestedMethod !== 'Coach-selected' ? requestedMethod :
+    type === 'Heavy' || phase === 1 && model === 'Block' ? 'Cluster sets' : type === 'Power' || type === 'Speed and assistance' ? 'Tempo eccentric' : 'Superset';
+  const restricted = Boolean(limitationsOf(c).trim().replace(/^(none|n\/a)$/i, ''));
+  let method = restricted && ['Contrast pair', 'Rest-pause', 'Drop set', 'AMRAP'].includes(preferred) ? 'Tempo eccentric' : preferred;
+  const x = day.exercises;
+  if ((method === 'Drop set' || method === 'Rest-pause') && !x.some(e => e.loaded)) method = 'Tempo eccentric';
+  const firstMain = x.findIndex(e => e.loaded && !e.timed);
+  if (firstMain > 0) x.unshift(...x.splice(firstMain, 1));
+  const moderate = type === 'Moderate' || phase === 0 && model === 'Block';
+  const power = type === 'Power' || type === 'Speed and assistance';
+  const percent = power ? .55 : moderate ? .67 : phase === 2 ? .82 : .76;
+  const mainCount = power ? 2 : 1;
+  const groupSize = { 'Superset': 2, 'Tri-set': 3, 'Giant set': 4 }[method] || 0;
+  if (groupSize > x.length) method = x.length >= 2 ? 'Superset' : 'Tempo eccentric';
+  if (method === 'Contrast pair') {
+    const speed = alternatives(c, 'Pull').find(e => e.exercise === 'Band pull-apart');
+    const jump = !restricted && x[0]?.movementPattern === 'Squat' ? { movementPattern: 'Squat', exercise: 'Low jump with a quiet landing', equipment: '', regression: 'Quick calf raise', progression: 'Low repeated jumps' } : null;
+    const powerMove = jump || speed;
+    if (x[0]?.loaded && powerMove) x.splice(1, 0, { ...selectedExercise(powerMove, c), speed: true, targetRpe: 6 }); else method = 'Tempo eccentric';
+  } else if (power) {
+    const speed = alternatives(c, 'Pull').find(e => e.exercise === 'Band pull-apart');
+    if (speed && x.length && !x.some(e => e.exercise === speed.exercise)) x.splice(Math.min(1, x.length), 0, { ...selectedExercise(speed, c), speed: true });
+  }
+  const size = { 'Superset': 2, 'Tri-set': 3, 'Giant set': 4, 'Contrast pair': 2 }[method] || 0;
+  day.label = 'Day ' + (index + 1); day.focus = type; day.method = method; day.methodNote = methodNotes[method] || '';
+  day.exercises = x.map((e, i) => {
+    const main = i < mainCount && e.loaded && !e.timed && !e.speed;
+    const grouped = size && i < size;
+    const techniqueTarget = method === 'Tempo eccentric' || /tempo/i.test(e.exercise);
+    const finisher = ['EMOM', 'AMRAP', 'Density block'].includes(method) && i === x.length - 1;
+    const featured = (['Cluster sets', 'Drop set', 'Rest-pause', 'Isometric hold'].includes(method) && i === 0) || (method === 'Loaded carries' && e.movementPattern === 'Carry') ||
+      (method === 'Unilateral / anti-rotation' && ['Single leg', 'Core'].includes(e.movementPattern));
+    return { ...e, sets: grouped ? 3 : main ? 4 : finisher ? 4 : 3,
+      repMin: e.speed || finisher ? 5 : main ? power ? 3 : moderate ? 6 : phase === 2 ? 3 : 4 : e.repMin,
+      repMax: e.speed || finisher ? 5 : main ? power ? 5 : moderate ? 9 : phase === 2 ? 5 : 7 : e.repMax,
+      rest: grouped && i < size - 1 ? 0 : finisher && method === 'EMOM' ? 60 : main ? 120 : 75,
+      tempo: e.speed || (main && power && !restricted) ? 'Lift briskly under control. Reset after each rep.' : techniqueTarget && !e.timed ? '3-1-1: lower 3 sec, pause 1 sec, lift 1 sec' : e.tempo,
+      targetRpe: main && !power ? 8 : power || e.speed ? 6 : 7, rir: main && !power ? 2 : power || e.speed ? 4 : 3,
+      percent: main ? percent : null, group: grouped ? 'A' + (i + 1) : '', method: featured || grouped || finisher ? method : '' };
+  });
+  return day;
+}
+function buildProgram(c, startDate, weeks, model, method) {
+  const previous = blocks(c.clientId).at(-1);
+  const blockNumber = number(previous?.blockNumber) + 1;
+  const advanced = advancedLevel(c);
+  model = model || definition(previous)?.model || 'Daily undulating';
+  method = method || definition(previous)?.requestedMethod || 'Coach-selected';
+  const count = number(c.daysPerWeek, 3), minutes = number(c.sessionMinutes, 60);
+  const perDay = Math.max(1, Math.min(7, Math.floor((minutes - 7) / (advanced ? 9 : c.goal === 'Strength' ? 9 : 7))));
+  const rotations = [['Squat', 'Push', 'Hinge', 'Pull', 'Core', 'Carry', 'Single leg'], ['Hinge', 'Pull', 'Single leg', 'Push', 'Carry', 'Core', 'Squat'], ['Single leg', 'Push', 'Squat', 'Pull', 'Core', 'Carry', 'Hinge']];
+  const phase = ['Strength accumulation', 'Strength intensification', 'Strength realization'][(blockNumber - 1) % 3];
+  const summary = model === 'Block' ? phase + ': build volume, intensity or performance across successive blocks.' : model === 'Daily undulating' ? 'Alternate heavy, moderate and power days.' : 'Rotate main lift variations and alternate strength and speed emphasis.';
+  const plan = { minutes, model: advanced ? model : 'Foundation', requestedMethod: advanced ? method : '', blockGoal: advanced ? summary : 'Build movement skill and repeatable training volume.',
+    days: Array.from({ length: count }, (_, i) => {
+      const sequence = rotations[i % rotations.length];
+      const exercises = sequence.map(pattern => {
+        const ranked = alternatives(c, pattern).slice().sort((a, b) => Number(Boolean(b.equipment)) - Number(Boolean(a.equipment)));
+        if (!ranked.length) return null;
+        const offset = advanced ? i + blockNumber - 1 : i;
+        const ex = selectedExercise(ranked[offset % ranked.length], c);
+        const history = lastWorking(c.clientId, ex.exercise, when(startDate, '00:00'));
+        if (history && ex.loaded) ex.targetWeight = Math.max(...history.sets.map(l => number(l.weightKg)));
+        return ex;
+      }).filter(Boolean).slice(0, perDay);
+      const day = { label: 'Day ' + (i + 1), warmup: '3–5 min easy walking and light practice of the first two movements.', cooldown: '2–4 min easy walking, relaxed breathing and gentle comfortable movement.', exercises };
+      if (!advanced) return day;
+      const prepared = advancedDay(day, c, blockNumber, i, model, method);
+      for (const e of prepared.exercises) if (e.percent && !e.timed) { e.estimated1RM = e1rmFor(c, e, startDate); if (e.estimated1RM > 0) e.targetWeight = round(e.estimated1RM * e.percent); }
+      return prepared;
+    }) };
+  return { client_id: c.clientId, workspace_id: S.ws.id, block_number: blockNumber, start_date: startDate, weeks, status: 'draft', plan };
+}
+function blockAt(id, date) { return blocks(id).find(p => date >= p.startDate && date < shift(p.startDate, number(p.weeks) * 7)); }
+const checkInFor = s => D.checkIns.filter(c => c.sessionId === s.sessionId).at(-1);
+function latestCheck(s) { return checkInFor(s) || D.checkIns.filter(c => c.clientId === s.clientId && Date.parse(c.timestamp) <= when(s.date, s.time)).sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0]; }
+function lastCompleted(s) { return ordered(D.sessions.filter(r => r.clientId === s.clientId && r.status === 'done' && r.sessionId !== s.sessionId && serviceOf(r) !== recovery && when(r.date, r.time) < when(s.date, s.time))); }
+function oftenStalled(history, exercise) {
+  if (history.length < 3) return false;
+  const pts = history.map(s => { const logs = D.logs.filter(l => l.sessionId === s.sessionId && l.exercise === exercise && l.done); return logs.length ? Math.max(...logs.map(l => oneRM(l) || number(l.reps))) : null; });
+  const x = pts.filter(v => v !== null).slice(-3);
+  return x.length === 3 && x[2] <= x[1] && x[1] <= x[0];
+}
+function workout(s, day = planFor(s)) {
+  if (!day || serviceOf(s) === recovery) return null;
+  const history = lastCompleted(s), check = latestCheck(s), missing = !checkInFor(s);
+  const score = check ? (number(check.sleep) + number(check.energy) + 6 - number(check.soreness)) / 3 : null;
+  const soreness = number(check?.soreness), pain = textValue(check?.painNote);
+  let type = 'progression', reason = 'Continue building with controlled reps and good technique.';
+  if (pain || soreness >= 4 || (score !== null && score <= 2.5)) {
+    type = 'recovery'; reason = pain ? 'Pain reported. Review which movements should be regressed or skipped.' : 'Readiness ' + round(score) + '/5 and soreness ' + soreness + '/5. Reduce the training demand.';
+  } else if (number(s.week, 1) % 4 === 0 || day.exercises.filter(e => e.loaded).slice(0, 4).some(e => oftenStalled(history, e.exercise))) {
+    type = 'deload'; reason = number(s.week, 1) % 4 === 0 ? 'Scheduled week ' + s.week + ' deload.' : 'Two consecutive exposures stalled on a main lift.';
+  } else if (history.length && days(s.date, history.at(-1).date) >= 14) {
+    type = 'return'; reason = days(s.date, history.at(-1).date) + ' days since the last completed session. Rebuild at 87.5% of working load.';
+  }
+  if (s.dayType && dayTypes.includes(s.dayType)) { type = s.dayType; reason = 'Coach override. ' + (s.notes || 'Follow the coach’s instructions.'); }
+  const loadStep = Math.max(1, Math.min(2.5, number(S.ws?.load_step, 2.5)));
+  const exercises = day.exercises.map(e => {
+    const hr = lastWorking(s.clientId, e.exercise, when(s.date, s.time)), logs = hr?.sets || [];
+    const prior = logs.length ? Math.max(...logs.map(l => number(l.weightKg))) : null;
+    const reps = logs.length ? Math.min(...logs.map(l => number(l.reps))) : e.repMin;
+    const expected = hr ? planFor(hr.session)?.exercises.find(x => x.exercise === e.exercise) : null;
+    const achieved = logs.length >= Math.max(1, number(expected?.sets, e.sets)) && logs.every(l => number(l.reps) >= e.repMin && l.rpe !== null && number(l.rpe) <= 8 && number(l.rpe) > 0);
+    const allow = achieved && (score === null || score >= 3);
+    let target = e.loaded ? (prior > 0 ? prior : e.targetWeight ?? null) : null, targetReps = e.repMin, sets = e.sets;
+    if (type === 'progression' && logs.length) {
+      targetReps = Math.min(e.repMax, Math.max(e.repMin, reps));
+      if (allow) {
+        if (e.loaded && target > 0 && targetReps >= e.repMax) { target = round(target + loadStep); targetReps = e.repMin; }
+        else targetReps = Math.min(e.repMax, targetReps + (e.timed ? 5 : e.loaded ? 1 : 2));
+      }
+    }
+    if (e.percent && e.estimated1RM > 0 && type === 'progression') {
+      const wk = (Math.max(1, number(s.week, 1)) - 1) % 4, planned = round(e.estimated1RM * (e.percent + .015 * wk));
+      target = prior > 0 ? (allow ? Math.min(target, Math.max(prior, planned)) : prior) : planned;
+    }
+    if (type === 'recovery') sets = Math.max(1, sets - 1);
+    if (type === 'deload') { sets = Math.max(1, Math.round(sets * .6)); if (target > 0) target = round(target * .9); }
+    if (type === 'return' && target > 0) target = round(target * .875);
+    if (type === 'recovery' && pain) {
+      const c = client(s.clientId), valid = alternatives(c, e.movementPattern);
+      const affected = /knee|hip|ankle|leg/.test(pain.toLowerCase()) ? ['Squat', 'Hinge', 'Single leg', 'Carry'].includes(e.movementPattern) : /shoulder|arm|wrist|elbow/.test(pain.toLowerCase()) ? ['Push', 'Pull', 'Carry'].includes(e.movementPattern) : true;
+      if (affected) {
+        const easier = valid.find(a => a.exercise === e.regression) || valid.find(a => a.gentle && a.exercise !== e.exercise);
+        if (!easier) return { ...e, sets: 0, targetReps, targetWeight: null, skip: true };
+        const ez = selectedExercise(easier, c); return { ...ez, sets, targetReps: ez.repMin, targetWeight: null };
+      }
+    }
+    return { ...e, sets, targetReps, targetWeight: target };
+  });
+  return { ...day, dayType: type, reason, missing, exercises: type === 'progression' ? exercises : exercises.map(e => ({ ...e, method: '', group: '' })),
+    methodNote: type === 'progression' ? day.methodNote : '', warmup: day.warmup + (type === 'recovery' ? ' Add gentle active mobility in a comfortable range.' : '') };
+}
+function loadText(e) { return e.targetWeight == null || e.targetWeight === '' ? 'RPE ' + e.targetRpe + (e.rir ? ' / ' + e.rir + ' RIR' : '') : e.targetWeight + ' kg' + (/Dumbbells/i.test(e.equipment) ? ' per DB' : ''); }
+function prescription(e) {
+  if (e.skip) return 'Hold this exercise for coach review';
+  const reps = e.targetReps ?? (e.repMin === e.repMax ? e.repMin : e.repMin + '–' + e.repMax);
+  return e.sets + ' × ' + reps + (e.timed ? ' sec' : ' reps') + ' @ ' + loadText(e) + (e.percent ? ' · ' + Math.round(e.percent * 100) + '% e1RM base' : '');
+}
+function demo(e) {
+  const url = safeURL(e.videoURL) || safeURL(D.exercises.find(x => x.exercise === e.exercise)?.videoURL);
+  return url ? ' · <a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">Demo video ↗</a>' : '';
+}
+
+// ---------- UI helpers ----------
+function options(items, current) { return items.map(it => { const [v, l] = Array.isArray(it) ? it : [it, it]; return '<option value="' + esc(v) + '"' + (String(v) === String(current ?? '') ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join(''); }
+const field = (label, name, value = '', type = 'text', attrs = '') => '<label>' + esc(label) + '<input name="' + name + '" type="' + type + '" value="' + esc(value) + '" ' + attrs + '></label>';
+const select = (label, name, items, current) => '<label>' + esc(label) + '<select name="' + name + '">' + options(items, current) + '</select></label>';
+const area = (label, name, value = '', max = 1000) => '<label>' + esc(label) + '<textarea name="' + name + '" maxlength="' + max + '">' + esc(value) + '</textarea></label>';
+const button = (label, action, id = '', cls = '') => '<button type="button" class="' + cls + '" data-action="' + action + '" data-id="' + esc(id) + '">' + esc(label) + '</button>';
+const head = (title, sub, actions = '') => '<div class="row spread" style="margin-bottom:16px"><div><h1>' + esc(title) + '</h1>' + (sub ? '<p class="muted">' + esc(sub) + '</p>' : '') + '</div>' + actions + '</div>';
+const empty = m => '<p class="notice">' + esc(m) + '</p>';
+const go = hash => { location.hash = hash; };
+
+function modal(title, content, onSave, label = 'Save') {
+  const d = $('dialog'); if (d.open) d.close();
+  d.innerHTML = '<form novalidate><h2 id="dialogTitle">' + esc(title) + '</h2>' + content + '<div class="row" style="margin-top:12px"><button type="button" data-close>Close</button>' +
+    (onSave ? '<button class="primary" type="submit">' + esc(label) + '</button>' : '') + '</div></form>';
+  d.querySelector('[data-close]').onclick = () => d.close();
+  d.querySelector('form').onsubmit = async e => {
+    e.preventDefault(); if (!onSave) return;
+    const form = e.currentTarget;
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+    const btn = form.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Saving…';
+    try { await onSave(new FormData(form)); d.close(); render(); }
+    catch (err) { notify(friendly(err), true); }
+    finally { btn.disabled = false; btn.textContent = label; }
+  };
+  d.showModal();
+  return d;
+}
+function confirmBox(message, okLabel = 'Continue', danger = false) {
+  return new Promise(resolve => {
+    const d = $('dialog'); if (d.open) d.close();
+    d.innerHTML = '<form method="dialog"><h2 id="dialogTitle">Please confirm</h2><p>' + esc(message) + '</p><div class="row"><button value="no">Cancel</button><button value="yes" class="' + (danger ? 'danger' : 'primary') + '">' + esc(okLabel) + '</button></div></form>';
+    d.onclose = () => { d.onclose = null; resolve(d.returnValue === 'yes'); };
+    d.returnValue = ''; d.showModal();
+  });
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); notify('Copied. Paste it in Messenger, Viber or SMS.'); return; } catch { /* fall back */ }
+  modal('Copy message', '<label>Select and copy<textarea readonly style="min-height:160px">' + esc(text) + '</textarea></label>', null);
+  $('dialog').querySelector('textarea').select();
+}
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
+
+// ---------- Auth screens ----------
+function authView(mode = 'signin') {
+  $('header').hidden = true;
+  const tabs = '<div class="tabs2"><button type="button" data-auth="signin" aria-pressed="' + (mode === 'signin') + '">Sign in</button><button type="button" data-auth="signup" aria-pressed="' + (mode === 'signup') + '">New coach</button></div>';
+  const forms = {
+    signin: '<form id="authForm" data-mode="signin" class="card">' + field('Email', 'email', '', 'email', 'required autocomplete="email"') + field('Password', 'password', '', 'password', 'required autocomplete="current-password" minlength="8"') +
+      '<button class="primary" style="width:100%">Sign in</button><p style="margin-top:10px"><button type="button" class="linkish" data-auth="forgot" style="border:0;background:none;padding:0;color:#08703d">Forgot password?</button></p></form>',
+    signup: '<form id="authForm" data-mode="signup" class="card"><p class="muted">For coaches. Clients get a private invite link from their coach.</p>' + field('Your name', 'name', '', 'text', 'required maxlength="120" autocomplete="name"') +
+      field('Email', 'email', '', 'email', 'required autocomplete="email"') + field('Password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"') + '<button class="primary" style="width:100%">Create coach account</button></form>',
+    forgot: '<form id="authForm" data-mode="forgot" class="card"><p>Enter your email. We will send a link to set a new password.</p>' + field('Email', 'email', '', 'email', 'required autocomplete="email"') + '<button class="primary" style="width:100%">Send reset link</button><p style="margin-top:10px"><button type="button" data-auth="signin">Back to sign in</button></p></form>',
+    setpw: '<form id="authForm" data-mode="setpw" class="card"><p>' + (linkType === 'invite' ? 'Welcome! Create a password so you can sign in on any device.' : 'Set your new password.') + '</p>' +
+      field('New password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"') + field('Repeat password', 'password2', '', 'password', 'required minlength="8" autocomplete="new-password"') + '<button class="primary" style="width:100%">Save password</button></form>'
+  };
+  $('app').innerHTML = '<div class="auth"><div class="hero"><h1>CoachPilot</h1><p>Your coach, your plan, your progress. In one place.</p></div>' + (mode === 'setpw' ? '' : tabs) + forms[mode] + '<p class="muted" style="text-align:center"><small>Private beta · V' + esc(C.appVersion) + '</small></p></div>';
+}
+document.addEventListener('submit', async e => {
+  const f = e.target; if (f.id !== 'authForm') return;
+  e.preventDefault(); if (!f.checkValidity()) { f.reportValidity(); return; }
+  const v = Object.fromEntries(new FormData(f)), btn = f.querySelector('button.primary'); btn.disabled = true;
+  const redirect = location.origin + location.pathname;
+  try {
+    if (f.dataset.mode === 'signin') { await q(sb.auth.signInWithPassword({ email: v.email.trim(), password: v.password })); }
+    else if (f.dataset.mode === 'signup') {
+      const data = await q(sb.auth.signUp({ email: v.email.trim(), password: v.password, options: { data: { full_name: textValue(v.name, 120) }, emailRedirectTo: redirect } }));
+      if (!data.session) { $('app').innerHTML = '<div class="auth"><div class="card"><h2>Check your email</h2><p>We sent a confirmation link to ' + esc(v.email) + '. Open it on this device to finish creating your account.</p></div></div>'; }
+    } else if (f.dataset.mode === 'forgot') {
+      await q(sb.auth.resetPasswordForEmail(v.email.trim(), { redirectTo: redirect }));
+      notify('If that email has an account, a reset link is on its way.'); authView('signin');
+    } else if (f.dataset.mode === 'setpw') {
+      if (v.password !== v.password2) throw new Error('The passwords do not match.');
+      await q(sb.auth.updateUser({ password: v.password }));
+      history.replaceState(null, '', location.pathname); notify('Password saved.'); await boot();
+    }
+  } catch (err) { notify(friendly(err), true); }
+  finally { btn.disabled = false; }
+});
+
+// ---------- Boot / mode detection ----------
+let booting = null;
+function boot() { if (!booting) booting = bootOnce().finally(() => { booting = null; }); return booting; }
+async function bootOnce() {
+  const { data } = await sb.auth.getSession();
+  S.session = data.session; S.user = data.session?.user || null;
+  if (!S.user) { S.mode = 'signed-out'; authView(linkType === 'recovery' ? 'forgot' : 'signin'); return; }
+  if (['invite', 'recovery'].includes(linkType) && !S.passwordSet) { S.passwordSet = true; authView('setpw'); return; }
+  $('app').innerHTML = '<div class="loading"><span class="spin"></span>Loading your workspace…</div>';
+  try {
+    const memberships = await q(sb.from('coachpilot_memberships').select('workspace_id, role').eq('user_id', S.user.id));
+    if (memberships.length) {
+      const ws = await q(sb.from('coachpilot_workspaces').select('*').eq('id', memberships[0].workspace_id).single());
+      S.mode = 'coach'; S.ws = ws;
+    } else {
+      const mine = await q(sb.from('coachpilot_clients').select('*').eq('user_id', S.user.id).eq('access_status', 'active').eq('status', 'active'));
+      if (mine.length) { S.mode = 'client'; S.me = mine[0]; S.ws = (await q(sb.from('coachpilot_workspaces').select('id,name,load_step,coach_mobile,coach_email').eq('id', mine[0].workspace_id)))[0] || { name: 'Your coach' }; }
+      else S.mode = 'none';
+    }
+    if (S.mode === 'coach' || S.mode === 'client') await loadAll();
+    if (!location.hash || location.hash.includes('access_token')) history.replaceState(null, '', location.pathname + '#' + (S.mode === 'client' ? 'home' : 'today'));
+    render();
+  } catch (e) {
+    $('app').innerHTML = '<div class="auth"><div class="card"><h2>Could not load CoachPilot</h2><p>' + esc(friendly(e)) + '</p><div class="row">' + button('Try again', 'retry', '', 'primary') + button('Sign out', 'signOut') + '</div></div></div>';
+  }
+}
+sb.auth.onAuthStateChange((event, session) => {
+  if (event === 'PASSWORD_RECOVERY') { S.session = session; S.user = session?.user; authView('setpw'); return; }
+  if (event === 'SIGNED_IN' && !S.user) setTimeout(boot, 0);
+  if (event === 'SIGNED_OUT') { S.user = null; S.mode = 'signed-out'; Object.keys(D).forEach(k => { D[k] = Array.isArray(D[k]) ? [] : {}; }); authView('signin'); }
+});
+
+// ---------- Navigation ----------
+const coachNav = [['today', 'Today'], ['clients', 'Clients'], ['program', 'Programs'], ['sessions', 'Sessions'], ['library', 'Exercise library'], ['habits', 'Habits'], ['settings', 'Settings']];
+const clientNav = [['home', 'Home'], ['myprogram', 'My program'], ['workouts', 'Workouts'], ['habits', 'Habits'], ['progress', 'Progress'], ['account', 'Account']];
+function route() { const [name, id] = location.hash.slice(1).split('/'); return { name: name || (S.mode === 'client' ? 'home' : 'today'), id: id ? decodeURIComponent(id) : '' }; }
+window.addEventListener('hashchange', () => { if (S.mode === 'coach' || S.mode === 'client') render(); });
+$('backBtn').onclick = () => { if (history.length > 1) history.back(); else go(S.mode === 'client' ? 'home' : 'today'); };
+$('homeBtn').onclick = () => go(S.mode === 'client' ? 'home' : 'today');
+
+function render() {
+  if (S.mode === 'signed-out' || S.mode === 'loading') return;
+  if (S.mode === 'none') { $('header').hidden = true; $('app').innerHTML = noAccessView(); return; }
+  $('header').hidden = false;
+  const r = route(), nav = S.mode === 'coach' ? coachNav : clientNav;
+  $('brandName').textContent = S.ws?.name || 'CoachPilot';
+  $('who').textContent = (S.mode === 'coach' ? 'Coach · ' : 'Client · ') + (S.user.email || '') + (S.lastSync ? ' · Synced ' + new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' }).format(new Date(S.lastSync)) : '');
+  const active = { client: 'clients', workout: S.mode === 'coach' ? 'sessions' : 'workouts' }[r.name] || r.name;
+  $('nav').innerHTML = nav.map(([h, l]) => '<button type="button" data-go="' + h + '"' + (active === h ? ' aria-current="page"' : '') + '>' + esc(l) + '</button>').join('');
+  const views = S.mode === 'coach'
+    ? { today: todayView, clients: clientsView, client: () => clientDetail(r.id), program: () => programView(r.id), sessions: sessionsView, workout: () => workoutView(r.id), library: libraryView, habits: () => habitsView(r.id), settings: settingsView }
+    : { home: clientHome, myprogram: clientProgram, workouts: clientWorkouts, workout: () => workoutView(r.id), habits: () => habitsView(S.me.id), progress: () => progressView(S.me.id, true), account: accountView };
+  const view = views[r.name] || views[S.mode === 'coach' ? 'today' : 'home'];
+  try { $('app').innerHTML = view(); }
+  catch (e) { console.error(e); $('app').innerHTML = empty('This page could not be shown: ' + friendly(e)); }
+  updateClocks();
+}
+function noAccessView() {
+  return '<div class="auth"><div class="card"><h2>No workspace yet</h2><p>Signed in as ' + esc(S.user.email) + '.</p><p>If you are a <b>client</b>, ask your coach to send you a new invite link. Your access may not be active yet.</p>' +
+    '<div class="line"><h3>I’m a coach</h3><form id="wsForm">' + field('Business name', 'name', '', 'text', 'required maxlength="120" placeholder="e.g. Fitness Achieve"') + '<button class="primary">Create my coaching workspace</button></form></div>' +
+    '<div class="line">' + button('Sign out', 'signOut') + '</div></div></div>';
+}
+
+// ---------- Coach: Today ----------
+function sessionCard(s, detail = false) {
+  const c = client(s.clientId); if (!c) return '';
+  const w = workout(s), program = serviceOf(s), left = credits(c.clientId, program);
+  const low = program !== online && left <= 2;
+  return '<article class="card"><div class="row spread"><h3>' + esc(c.name) + ' · ' + timeText(s.time) + '</h3><span class="tag' + (['no-show', 'late-cancel'].includes(s.status) ? ' warn' : '') + '">' + esc(s.status) + '</span></div>' +
+    '<p>' + esc(niceDate(s.date)) + ' · ' + esc(program) + (program !== online ? ' · <span class="' + (low ? 'tag warn' : '') + '">' + left + ' credits left</span>' : '') + '</p>' +
+    (w ? '<p><strong>' + titleCase(w.dayType) + '</strong> · ' + esc(w.reason) + '</p>' : '<p class="muted">' + (program === recovery ? esc(s.notes || 'Recovery appointment') : 'No workout assigned. Generate and approve a program block that covers this date.') + '</p>') +
+    '<p class="muted"><small>' + (checkInFor(s) ? 'Check-in received' : 'No check-in') + (s.client_confirmed_at ? ' · Client confirmed attendance' : '') + '</small></p>' +
+    (detail && w ? '<details><summary>Workout</summary><ul>' + w.exercises.map(e => '<li>' + esc(e.exercise) + ' · ' + esc(prescription(e)) + '</li>').join('') + '</ul></details>' : '') +
+    '<div class="row">' + (w ? button('Open workout', 'openWorkout', s.sessionId, 'primary') : '') + button('Edit', 'editSession', s.sessionId) +
+    (s.status === 'booked' ? button(program === online ? 'Mark completed' : 'Check in · use 1 credit', 'done', s.sessionId) + button('No-show', 'noShow', s.sessionId) + button('Cancel', 'cancel', s.sessionId) : '') +
+    button('Copy reminder', 'sessionMessage', s.sessionId) + '</div></article>';
+}
+function todayView() {
+  const today = manilaDate(), tomorrow = shift(today, 1);
+  const list = d => ordered(D.sessions.filter(s => s.date === d && ['booked', 'done'].includes(s.status)));
+  const active = D.clients.filter(c => c.status === 'active');
+  const lowCredit = active.filter(c => services.filter(p => p !== online).some(p => D.ledger.some(r => r.client_id === c.clientId && r.service === p) && credits(c.clientId, p) <= 2));
+  const pains = D.checkIns.filter(c => c.painNote && days(today, c.timestamp.slice(0, 10)) <= 7);
+  return head('Today', new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', weekday: 'long', month: 'long', day: 'numeric' }).format(new Date()), '<div class="row">' + button('Book session', 'editSession', '', 'primary') + button('Sync now', 'sync') + '</div>') +
+    '<div class="grid" style="margin-bottom:14px"><div class="card stat"><small>Active clients</small><b>' + active.length + '</b></div><div class="card stat"><small>Sessions today</small><b>' + list(today).length + '</b></div><div class="card stat"><small>Low on credits</small><b>' + lowCredit.length + '</b></div></div>' +
+    (pains.length ? '<section class="card"><h2>Pain notes this week</h2>' + pains.map(p => '<p class="line"><b>' + esc(client(p.clientId)?.name) + '</b> · ' + esc(p.painNote) + '</p>').join('') + '</section>' : '') +
+    '<div class="grid">' + [[today, 'Today’s sessions'], [tomorrow, 'Tomorrow']].map(([d, l]) => '<section><h2>' + l + '</h2>' + (list(d).map(s => sessionCard(s, true)).join('') || empty('No sessions scheduled.')) + '</section>').join('') + '</div>' +
+    (lowCredit.length ? '<section class="card"><h2>Renewals to follow up</h2>' + lowCredit.map(c => '<div class="list-row"><button class="linkish" data-go="client/' + esc(c.clientId) + '">' + esc(c.name) + '</button><span class="tag warn">' + services.filter(p => p !== online).map(p => credits(c.clientId, p)).join(' / ') + ' left</span></div>').join('') + '</section>' : '');
+}
+
+// ---------- Coach: Clients ----------
+function clientsView() {
+  const list = D.clients.filter(c => c.name.toLowerCase().includes(memberSearch.toLowerCase()));
+  return head('Clients (' + D.clients.length + ')', 'Profiles, credits, access and progress.', button('Add client', 'editClient', '', 'primary')) +
+    '<label>Search<input id="memberSearch" type="search" value="' + esc(memberSearch) + '" placeholder="Search by name"></label>' +
+    '<section class="card" style="margin-top:12px">' + (list.map(c => '<div class="list-row"><button class="linkish" data-go="client/' + esc(c.clientId) + '"><span class="avatar">' + esc(c.name.split(/\s+/).map(n => n[0]).slice(0, 2).join('').toUpperCase()) + '</span>' + esc(c.name) + '</button>' +
+      '<span class="row"><span class="tag">' + esc(c.goal || 'No goal yet') + '</span><span class="tag' + (c.status === 'archived' ? ' warn' : '') + '">' + esc(c.status) + '</span><span class="tag">' + esc(c.access_status.replace('_', ' ')) + '</span></span></div>').join('') || empty('No clients yet. Add your first client, or create a fictional test client to try the app.')) + '</section>';
+}
+function clientDetail(id) {
+  const c = client(id); if (!c) return empty('Client not found.');
+  selected = id;
+  const p = D.priv[id];
+  if (!p) loadPrivate(id).then(() => { if (route().id === id) render(); }).catch(e => notify(friendly(e), true));
+  const upcoming = ordered(D.sessions.filter(s => s.clientId === id && s.date >= manilaDate() && s.status === 'booked')).slice(0, 5);
+  const idx = D.clients.findIndex(x => x.clientId === id), prev = D.clients[idx - 1], next = D.clients[idx + 1];
+  const ledger = D.ledger.filter(r => r.client_id === id).slice(-8).reverse();
+  return '<div class="row spread" style="margin-bottom:10px">' + (prev ? button('← ' + prev.name, 'goClient', prev.clientId) : '<span></span>') + (next ? button(next.name + ' →', 'goClient', next.clientId) : '') + '</div>' +
+    head(c.name, (c.level || 'Level not set') + ' · ' + (c.phase || 'Phase not set') + ' · ' + c.daysPerWeek + ' days/week · ' + c.sessionMinutes + ' min', '<div class="row">' + button('Edit', 'editClient', id) + button('Program', 'gotoProgram', id, 'primary') + '</div>') +
+    '<div class="goal"><small>Fitness goal</small><b>' + esc(c.goal || 'Set a goal for this client') + '</b></div>' +
+    '<div class="grid">' +
+    '<section class="card"><h2>Session credits</h2>' + services.filter(s => s !== online).map(s => '<div class="list-row"><span>' + esc(s) + '</span><b>' + credits(id, s) + '</b></div>').join('') +
+      '<div class="row" style="margin-top:10px">' + button('Add credits', 'addCredits', id, 'primary') + button('Remove credits', 'removeCredits', id) + '</div>' +
+      (ledger.length ? '<details><summary>Recent credit history</summary>' + ledger.map(r => '<p class="line"><small>' + esc(r.created_at.slice(0, 10)) + ' · ' + esc(r.service) + ' · <b>' + (r.change > 0 ? '+' : '') + r.change + '</b> · ' + esc(r.reason) + '</small></p>').join('') + '</details>' : '') + '</section>' +
+    '<section class="card"><h2>Client access</h2><p>Status: <span class="tag">' + esc(c.access_status.replace('_', ' ')) + '</span></p><p class="muted"><small>' + esc(c.email || 'Add an email to invite this client.') + '</small></p>' +
+      '<p class="muted"><small>You can manage this client fully before they activate their account.</small></p><div class="row">' +
+      (c.email ? button(c.access_status === 'not_invited' ? 'Create invite link' : 'Resend access link', 'invite', id, 'primary') : '') + (['active', 'invited'].includes(c.access_status) ? button('Revoke access', 'revoke', id, 'danger') : '') + '</div></section>' +
+    '<section class="card"><h2>Coach-only notes</h2>' + (p ? [['Limitations', p.limitations], ['Health considerations', p.health_notes], ['Assessment & history', p.assessment], ['Mobile', p.mobile]].map(([a, b]) => '<p><b>' + a + '</b><br>' + esc(b || 'Not recorded') + '</p>').join('') + button('Edit notes', 'editClient', id) : '<div class="loading"><span class="spin"></span>Loading…</div>') +
+      '<p class="muted"><small>Clients can never see these notes.</small></p></section>' +
+    '<section class="card"><h2>Profile</h2><p><b>Equipment</b><br>' + esc(equipmentList(c).join(', ') || 'Bodyweight') + '</p><p><b>Training age</b><br>' + c.trainingAgeMonths + ' months with coach</p><p><b>Start date</b><br>' + esc(c.startDate) + '</p><div class="row">' + button('Habits', 'gotoHabits', id) + button('Book session', 'bookFor', id) + '</div></section>' +
+    '</div>' +
+    '<section class="card"><h2>Upcoming sessions</h2>' + (upcoming.map(s => '<div class="list-row"><span>' + esc(niceDate(s.date)) + ' · ' + timeText(s.time) + ' · ' + esc(s.dayLabel || serviceOf(s)) + '</span>' + button('Open', 'openSession', s.sessionId) + '</div>').join('') || '<p class="muted">No upcoming sessions.</p>') + '</section>' +
+    progressView(id, false);
+}
+function editClient(id) {
+  const old = client(id) || {}, p = id ? (D.priv[id] || {}) : {};
+  const eq = equipmentList(old);
+  modal(id ? 'Edit client' : 'Add client', '<div class="fields">' + field('Full name', 'name', old.name, 'text', 'required maxlength="100"') + field('Email (for login)', 'email', old.email, 'email', 'maxlength="200"') +
+    '<label>Fitness goal<input name="goal" list="goalList" maxlength="200" value="' + esc(old.goal) + '"><datalist id="goalList">' + options(goals, '') + '</datalist></label>' +
+    select('Level', 'level', levels, old.level || levels[0]) + field('Training phase', 'phase', old.phase || 'Foundation', 'text', 'maxlength="60"') +
+    field('Days per week', 'daysPerWeek', old.daysPerWeek ?? 3, 'number', 'min="1" max="7" required') + field('Session minutes', 'sessionMinutes', old.sessionMinutes ?? 60, 'number', 'min="10" max="180" required') +
+    field('Months training with you', 'trainingAgeMonths', old.trainingAgeMonths ?? 0, 'number', 'min="0" max="720" required') + field('Start date', 'startDate', old.startDate || manilaDate(), 'date', 'required') +
+    select('Status', 'status', ['active', 'archived'], old.status || 'active') + '</div>' +
+    '<fieldset style="border:1px solid var(--line);border-radius:12px;margin:0 0 12px"><legend>Available equipment</legend><div class="row">' + tools.map(t => '<label class="check"><input type="checkbox" name="equipment" value="' + t + '"' + (eq.includes(t) ? ' checked' : '') + '>' + t + '</label>').join('') + '</div></fieldset>' +
+    '<h3>Coach-only (never visible to the client)</h3>' + area('Limitations & contraindications', 'limitations', p.limitations, 2000) + area('Health considerations', 'health_notes', p.health_notes, 4000) +
+    area('Assessment results & training history', 'assessment', p.assessment, 4000) + field('Mobile number', 'mobile', p.mobile, 'tel', 'maxlength="40"'), async f => {
+    const v = Object.fromEntries(f), name = textValue(v.name, 100);
+    if (!name) throw new Error('Enter a client name.');
+    const row = { workspace_id: S.ws.id, name, email: textValue(v.email, 200).toLowerCase() || null, goal: textValue(v.goal, 200), level: v.level, phase: textValue(v.phase, 60),
+      days_per_week: number(v.daysPerWeek, 3), session_minutes: number(v.sessionMinutes, 60), training_age_months: number(v.trainingAgeMonths), start_date: v.startDate, status: v.status, equipment: f.getAll('equipment') };
+    if (id && old.email && row.email !== old.email && old.access_status !== 'not_invited') row.access_status = 'not_invited';
+    const saved = id ? await q(sb.from('coachpilot_clients').update(row).eq('id', id).select().single()) : await q(sb.from('coachpilot_clients').insert(row).select().single());
+    await q(sb.from('coachpilot_client_private').upsert({ client_id: saved.id, workspace_id: S.ws.id, limitations: textValue(v.limitations, 2000), health_notes: textValue(v.health_notes, 4000), assessment: textValue(v.assessment, 4000), mobile: textValue(v.mobile, 40), updated_at: new Date().toISOString() }));
+    if (!id) await q(sb.from('coachpilot_habits').insert(defaultHabits.map((n, i) => ({ workspace_id: S.ws.id, client_id: saved.id, name: n, sort: i }))));
+    await loadAll(); await loadPrivate(saved.id); notify(id ? 'Client saved.' : 'Client added.'); if (!id) go('client/' + saved.id);
+  });
+}
+function creditsDialog(id, sign) {
+  modal(sign > 0 ? 'Add session credits' : 'Remove session credits', '<div class="fields">' + select('Service', 'service', services.filter(s => s !== online), home) +
+    field('Number of sessions', 'amount', sign > 0 ? 12 : 1, 'number', 'min="1" max="500" required') + '</div>' + field('Reason (required)', 'reason', sign > 0 ? 'Package purchase' : '', 'text', 'required maxlength="250"'), async f => {
+    const amount = number(f.get('amount')), service = f.get('service'), reason = textValue(f.get('reason'));
+    if (!reason) throw new Error('Enter a reason.');
+    if (sign < 0 && credits(id, service) - amount < 0) throw new Error('This would make the balance negative.');
+    await q(sb.from('coachpilot_credit_ledger').insert({ workspace_id: S.ws.id, client_id: id, service, change: sign * amount, reason, created_by: S.user.id }));
+    await loadAll(); notify('Credits updated.');
+  });
+}
+async function inviteClient(id) {
+  const c = client(id);
+  notify('Creating a secure link…');
+  const { data, error } = await sb.functions.invoke('invite-client', { body: { client_id: id, redirect_to: location.origin + location.pathname } });
+  if (error || !data?.link) {
+    let msg = data?.error || error?.message;
+    try { msg = (await error?.context?.json())?.error || msg; } catch { /* keep msg */ }
+    throw new Error(msg || 'Could not create the invite link.');
+  }
+  await loadAll();
+  const text = 'Hi ' + c.name.split(' ')[0] + '! Welcome to ' + (S.ws.name || 'CoachPilot') + '. Open this private link to set your password and see your program, sessions and progress:\n' + data.link + '\nThe link works once. – Coach';
+  modal('Invite link ready', '<p>Send this message to ' + esc(c.name) + ' by Messenger, Viber, SMS or email. Don’t post it publicly: anyone with the link can open this client’s account until it is used.</p><label>Message<textarea readonly style="min-height:170px">' + esc(text) + '</textarea></label><div class="row">' + button('Copy message', 'copyText', '', 'primary') + '</div>', null);
+  $('dialog').querySelector('[data-action=copyText]').onclick = () => copy(text);
+}
+
+// ---------- Coach: Programs ----------
+function clientPicker(current, action = 'pickProgramClient') {
+  return '<label>Client<select data-change="' + action + '">' + options(D.clients.filter(c => c.status === 'active' || c.clientId === current).map(c => [c.clientId, c.name]), current) + '</select></label>';
+}
+function programView(id) {
+  if (!D.clients.length) return head('Programs', 'Generate, review and approve training blocks.') + empty('Add a client first.');
+  selected = id || selected || D.clients[0].clientId;
+  const c = client(selected); if (!c) return empty('Client not found.');
+  if (!D.priv[selected]) loadPrivate(selected).then(render).catch(() => {});
+  const list = blocks(selected).slice().reverse();
+  return '<section class="card"><h3>Fitness Achieve SOP · 60 min</h3><p class="muted">Readiness 3 · Dynamic RAMP 7 · Main S&C 33 · Core and conditioning 10 · Recovery 7 min. Review restrictions, prior lifts, RPE/RIR and progression before approving. Generated programs stay drafts until you approve them.</p></section>' +
+    head('Programs', 'Clients only see approved blocks.', '<div class="row" style="align-items:end">' + clientPicker(selected) + button('Generate block', 'generate', selected, 'primary') + '</div>') +
+    '<div class="goal"><small>' + esc(c.name) + '’s goal</small><b>' + esc(c.goal || 'No goal set') + '</b></div>' +
+    (limitationsOf(c) ? '<p class="notice"><b>Limitations:</b> ' + esc(limitationsOf(c)) + '</p>' : '') +
+    (list.length ? list.map((b, index) => {
+      const plan = definition(b); if (!plan) return '';
+      return '<details class="card"' + (!index ? ' open' : '') + '><summary><b>Block ' + b.blockNumber + '</b> · ' + esc(niceDate(b.startDate)) + ' · ' + b.weeks + ' weeks · <span class="tag' + (b.status === 'draft' ? ' warn' : '') + '">' + esc(b.status) + '</span></summary>' +
+        '<p><strong>Block goal</strong> · ' + esc(plan.blockGoal) + '</p><p class="muted">' + esc(plan.model) + ' · ' + esc(plan.minutes) + ' min per session · Week 4 is a deload when included.</p>' +
+        '<div class="row">' + (b.status === 'approved' ? button('Unpublish (back to draft)', 'unapprove', b.id) : button('Approve & publish to client', 'approve', b.id, 'primary')) + button('Download / print', 'printProgram', b.id) + button('Delete block', 'deleteBlock', b.id, 'danger') + '</div>' +
+        '<div class="grid" style="margin-top:12px">' + plan.days.map((day, d) => '<section class="card"><h3>' + esc(day.label + (day.focus ? ' · ' + day.focus : '')) + '</h3>' + (day.methodNote ? '<p class="muted">' + esc(day.methodNote) + '</p>' : '') + '<p><small>' + esc(day.warmup) + '</small></p>' +
+          day.exercises.map((e, i) => { const ref = [b.id, d, i].join(':');
+            return '<div class="line"><strong>' + esc((e.group ? e.group + ' · ' : '') + e.exercise) + '</strong><p>' + esc(prescription(e)) + ' · ' + esc(e.rest) + ' sec rest' + demo(e) + '</p><small>' + esc(e.tempo) + ' · Easier: ' + esc(e.regression) + ' · Harder: ' + esc(e.progression) + '</small>' +
+              '<div class="row">' + button('Swap', 'swap', ref) + button('Edit', 'editExercise', ref) + (i ? button('↑', 'moveUp', ref) : '') + (i < day.exercises.length - 1 ? button('↓', 'moveDown', ref) : '') + button('Remove', 'deleteExercise', ref) + '</div></div>'; }).join('') +
+          '<div class="row line">' + button('Add exercise', 'addExercise', b.id + ':' + d) + '</div><p class="line"><small>' + esc(day.cooldown) + '</small></p></section>').join('') + '</div></details>';
+    }).join('') : empty('No blocks yet. Generate the first 4-week block, review it, then approve it.'));
+}
+async function savePlan(block, plan) { await q(sb.from('coachpilot_programs').update({ plan }).eq('id', block.id)); block.plan = plan; }
+function findBlock(id) { const b = D.programs.find(p => p.id === id); if (!b) throw new Error('Program block not found.'); return b; }
+function generate(id) {
+  const c = client(id), last = blocks(id).at(-1);
+  if (!D.priv[id]) { loadPrivate(id).then(() => generate(id)).catch(e => notify(friendly(e), true)); return; }
+  const start = last ? shift(last.startDate, number(last.weeks) * 7) : (c.startDate > manilaDate() ? c.startDate : manilaDate());
+  modal('Generate program block', '<p class="muted">The block is built from ' + esc(c.name) + '’s equipment, limitations, level and logged lifts. It stays a draft until you approve it.</p><div class="fields">' +
+    field('Start date', 'startDate', start, 'date', 'required') + field('Weeks', 'weeks', 4, 'number', 'min="1" max="12" required') +
+    (advancedLevel(c) ? select('Periodization', 'model', models, definition(last)?.model || models[1]) + select('Training method', 'method', methods, 'Coach-selected') : '') + '</div>', async f => {
+    const s = f.get('startDate');
+    if (last && s < shift(last.startDate, number(last.weeks) * 7)) throw new Error('Start the new block after the previous block ends.');
+    const row = buildProgram(c, s, number(f.get('weeks'), 4), f.get('model'), f.get('method'));
+    if (!row.plan.days.some(d => d.exercises.length)) throw new Error('No exercises match this client’s equipment and limitations. Add equipment or exercises to the library.');
+    await q(sb.from('coachpilot_programs').insert(row));
+    await loadAll(); notify('Draft block created. Review it, then approve.');
+  }, 'Generate block');
+}
+function exerciseRef(ref) { const [bid, d, i] = ref.split(':'); const b = findBlock(bid); const plan = structuredClone(definition(b)); return { b, plan, day: plan.days[d], i: Number(i) }; }
+function editExercise(ref) {
+  const { b, plan, day, i } = exerciseRef(ref), e = day.exercises[i];
+  modal('Edit ' + e.exercise, '<div class="fields">' + field('Sets', 'sets', e.sets, 'number', 'min="1" max="10" required') + field('Min reps / sec', 'repMin', e.repMin, 'number', 'min="1" max="300" required') +
+    field('Max reps / sec', 'repMax', e.repMax, 'number', 'min="1" max="300" required') + field('Target weight (kg)', 'targetWeight', e.targetWeight ?? '', 'number', 'min="0" max="1000" step="0.25"') +
+    field('Rest (sec)', 'rest', e.rest, 'number', 'min="0" max="600" required') + field('Target RPE', 'targetRpe', e.targetRpe, 'number', 'min="1" max="10" step="0.5" required') +
+    field('RIR', 'rir', e.rir ?? '', 'number', 'min="0" max="10"') + '</div>' + field('Tempo / coaching cue', 'tempo', e.tempo, 'text', 'maxlength="200"') + field('HTTPS demo video link', 'videoURL', e.videoURL, 'url', 'maxlength="500"'), async f => {
+    const v = Object.fromEntries(f);
+    for (const k of ['sets', 'repMin', 'repMax', 'rest', 'targetRpe']) v[k] = number(v[k]);
+    if (v.repMax < v.repMin) throw new Error('Maximum reps must be at least the minimum.');
+    if (v.videoURL && !safeURL(v.videoURL)) throw new Error('Use an HTTPS video link.');
+    v.targetWeight = v.targetWeight === '' ? null : number(v.targetWeight); v.rir = v.rir === '' ? null : number(v.rir);
+    day.exercises[i] = { ...e, ...v }; await savePlan(b, plan); notify('Exercise saved.');
+  });
+}
+function swapExercise(ref, add = false) {
+  const [bid, d] = ref.split(':'); const b = findBlock(bid); const plan = structuredClone(definition(b)); const day = plan.days[d];
+  const c = client(b.clientId), i = add ? -1 : Number(ref.split(':')[2]), e = add ? null : day.exercises[i];
+  const choices = add ? D.exercises : alternatives(c, e.movementPattern).filter(a => a.exercise !== e.exercise);
+  if (!choices.length) { notify('No other equipment- and limitation-matched exercise for this pattern.', true); return; }
+  modal(add ? 'Add exercise' : 'Swap ' + e.exercise, (add ? '<p class="muted">All library exercises are listed. Check this client’s limitations first.</p>' : '<p class="muted">Same movement pattern, filtered for equipment and limitations.</p>') +
+    select('Exercise', 'pick', choices.map(a => [a.exercise, (add ? a.movementPattern + ' · ' : '') + a.exercise])), async f => {
+    const next = selectedExercise(choices.find(a => a.exercise === f.get('pick')), c);
+    if (add) day.exercises.push(next); else day.exercises[i] = { ...next, group: e.group, method: e.method };
+    await savePlan(b, plan); notify(add ? 'Exercise added.' : 'Exercise swapped.');
+  }, add ? 'Add' : 'Swap');
+}
+async function changeOrder(ref, action) {
+  const { b, plan, day, i } = exerciseRef(ref), list = day.exercises;
+  if (action === 'deleteExercise') { if (!await confirmBox('Remove ' + list[i].exercise + ' from this day?', 'Remove', true)) return; list.splice(i, 1); }
+  else { const n = i + (action === 'moveUp' ? -1 : 1); if (n < 0 || n >= list.length) return; [list[i], list[n]] = [list[n], list[i]]; }
+  await savePlan(b, plan);
+}
+function printProgram(blockId) {
+  const b = findBlock(blockId), plan = definition(b), c = client(b.clientId);
+  $('print').innerHTML = '<h1>' + esc(S.ws?.name || 'CoachPilot') + ' · ' + esc(c?.name || '') + '</h1><p><b>Goal:</b> ' + esc(c?.goal || '') + '<br><b>Block ' + b.blockNumber + '</b> · starts ' + esc(b.startDate) + ' · ' + b.weeks + ' weeks · ' + esc(plan.model) + '<br>' + esc(plan.blockGoal) + '</p>' +
+    plan.days.map(day => '<div class="day"><h2>' + esc(day.label + (day.focus ? ' · ' + day.focus : '')) + '</h2><p>Warm-up: ' + esc(day.warmup) + '</p>' + (day.methodNote ? '<p>' + esc(day.methodNote) + '</p>' : '') +
+      '<table><thead><tr><th>#</th><th>Exercise</th><th>Sets × reps</th><th>Load / RPE</th><th>Rest</th><th>Cue</th></tr></thead><tbody>' +
+      day.exercises.map((e, i) => '<tr><td>' + esc(e.group || i + 1) + '</td><td>' + esc(e.exercise) + (safeURL(e.videoURL) ? '<br><small>' + esc(safeURL(e.videoURL)) + '</small>' : '') + '</td><td>' + esc(e.sets + ' × ' + (e.repMin === e.repMax ? e.repMin : e.repMin + '–' + e.repMax) + (e.timed ? ' sec' : '')) + '</td><td>' + esc(loadText(e)) + '</td><td>' + esc(e.rest) + ' s</td><td>' + esc(e.tempo) + '</td></tr>').join('') +
+      '</tbody></table><p>Cool-down: ' + esc(day.cooldown) + '</p></div>').join('') + '<p><small>Coach reviews every program. Stop and tell your coach if anything hurts.</small></p>';
+  notify('Choose “Save as PDF” in the print window to download.');
+  setTimeout(() => window.print(), 300);
+}
+
+// ---------- Coach: Sessions ----------
+function sessionsView() {
+  const f = sessionFilter;
+  const rows = ordered(D.sessions.filter(s => (!f.client || s.clientId === f.client) && (f.date ? s.date === f.date : (f.client || s.date >= manilaDate())))).slice(0, 120);
+  return head('Sessions', 'Bookings, attendance and credits.', button('Book session', 'editSession', '', 'primary')) +
+    '<div class="fields"><label>Filter by client<select data-change="filterClient">' + options([['', 'All clients'], ...D.clients.map(c => [c.clientId, c.name])], f.client) + '</select></label>' +
+    '<label>Filter by date<input type="date" data-change="filterDate" value="' + esc(f.date) + '"></label></div>' +
+    (rows.length ? '<div class="grid">' + rows.map(s => sessionCard(s)).join('') + '</div>' : empty('No sessions for this view.'));
+}
+function editSession(id = '', seedClient = '') {
+  const old = session(id) || {};
+  const available = D.clients.filter(c => c.status === 'active' || c.clientId === old.clientId);
+  if (!available.length) { notify('Add an active client first.', true); return; }
+  modal(id ? 'Edit session' : 'Book session', '<div class="fields">' + select('Client', 'clientId', available.map(c => [c.clientId, c.name]), old.clientId || seedClient || selected) +
+    select('Service', 'service', services, serviceOf(old)) + field('Date', 'date', old.date || manilaDate(), 'date', 'required') + field('Time (Manila)', 'time', old.time || '07:00', 'time', 'required') +
+    (id ? select('Status', 'status', statuses, old.status) : '') + field('Program day number', 'day', String(old.dayLabel || 'Day 1').split(' ').at(-1), 'number', 'min="1" max="7" required') +
+    select('Training decision', 'dayType', [['', 'Automatic'], ...dayTypes], old.dayType || '') + (!id ? field('Repeat weekly (times)', 'repeat', 1, 'number', 'min="1" max="52" required') : '') + '</div>' +
+    area('Coach notes', 'notes', old.notes) + (id ? '<div class="row">' + button('Delete session', 'removeSession', id, 'danger') + '</div>' : ''), async f => {
+    const v = Object.fromEntries(f), c = client(v.clientId);
+    if (v.service !== recovery && number(v.day) > number(c.daysPerWeek)) throw new Error('Choose a program day within the client’s weekly schedule (' + c.daysPerWeek + ' days).');
+    const dates = Array.from({ length: id ? 1 : number(v.repeat, 1) }, (_, i) => shift(v.date, i * 7));
+    if (dates.some(d => D.sessions.some(s => s.sessionId !== id && s.clientId === v.clientId && s.date === d && s.time === v.time && ['booked', 'done'].includes(s.status)))) throw new Error('This client already has a session at one of those times.');
+    if (id && old.status !== v.status && old.creditCharged && !['done', 'late-cancel', 'no-show'].includes(v.status) && !await confirmBox('This restores 1 credit to the client. Continue?')) return;
+    const rows = dates.map(date => { const b = v.service === recovery ? null : blockAt(v.clientId, date);
+      return { workspace_id: S.ws.id, client_id: v.clientId, service: v.service, session_date: date, session_time: v.time, status: id ? v.status : 'booked',
+        block_number: b?.blockNumber || null, week: b ? 1 + Math.floor(days(date, b.startDate) / 7) : null, day_label: v.service === recovery ? null : 'Day ' + number(v.day, 1), day_type: v.dayType || null, notes: textValue(v.notes, 1000) }; });
+    if (id) await q(sb.from('coachpilot_sessions').update(rows[0]).eq('id', id)); else await q(sb.from('coachpilot_sessions').insert(rows));
+    await loadAll(); notify(id ? 'Session saved.' : rows.length + ' session' + (rows.length > 1 ? 's' : '') + ' booked.' + (rows.some(r => !r.block_number && r.service !== recovery) ? ' Generate a program block to attach workouts.' : ''));
+  });
+}
+async function attendance(id, status) {
+  const s = session(id);
+  let next = status;
+  if (status === 'cancelled' && when(s.date, s.time) - Date.now() < 86400000) next = 'late-cancel';
+  if (next === 'late-cancel' && serviceOf(s) !== online && !await confirmBox('This cancellation is within 24 hours and will deduct one session credit. Continue?')) return;
+  if (next === 'no-show' && serviceOf(s) !== online && !await confirmBox('Mark as no-show? This deducts one session credit.')) return;
+  await q(sb.from('coachpilot_sessions').update({ status: next }).eq('id', id));
+  await loadAll(); notify(next === 'done' ? 'Checked in. 1 credit used.' : 'Session marked ' + next + '.'); render();
+}
+function sessionMessage(s) {
+  const c = client(s.clientId), w = workout(s);
+  const line = { recovery: 'We’ll keep it light and focus on comfortable movement.', deload: 'We’ll dial back the volume so you can recover.', return: 'We’ll ease back in and build from there.', progression: 'We’ll build on your last workout.' }[w?.dayType] || 'Looking forward to training with you.';
+  const left = serviceOf(s) !== online ? ' You have ' + credits(c.clientId, serviceOf(s)) + ' sessions left.' : '';
+  return 'Hi ' + c.name.split(' ')[0] + '! See you ' + (s.date === manilaDate() ? 'today' : s.date === shift(manilaDate(), 1) ? 'tomorrow' : 'on ' + niceDate(s.date)) + ' at ' + timeText(s.time) + ' 💪 ' + line + left;
+}
+
+// ---------- Workout logging (coach and client) ----------
+function clockFor(id) { if (!clocks.has(id)) clocks.set(id, { started: 0, elapsed: 0, restEnd: 0 }); return clocks.get(id); }
+const duration = s => Math.floor(Math.max(0, s) / 60) + ':' + String(Math.max(0, s) % 60).padStart(2, '0');
+function openedWorkoutActive() { return route().name === 'workout'; }
+function updateClocks() {
+  const r = route(); if (r.name !== 'workout') return;
+  const c = clockFor(r.id), now = Date.now();
+  if ($('stopwatch')) $('stopwatch').textContent = duration(Math.floor((c.elapsed + (c.started ? now - c.started : 0)) / 1000));
+  if ($('restClock')) $('restClock').textContent = c.restEnd > now ? duration(Math.ceil((c.restEnd - now) / 1000)) : 'Ready';
+}
+setInterval(updateClocks, 500);
+function setRow(s, e, ei, setNo) {
+  const log = D.logs.find(l => l.sessionId === s.sessionId && l.exercise === e.exercise && number(l.setNo) === setNo) || {};
+  const ref = ei + '-' + setNo;
+  return '<div class="set' + (log.done ? ' done' : '') + '" data-set="' + ref + '"><label>Set ' + setNo + ' · kg<input data-log="weight_kg" inputmode="decimal" type="number" min="0" max="1000" step="any" value="' + esc(log.weightKg ?? e.targetWeight ?? '') + '" placeholder="BW"></label>' +
+    '<label>' + (e.timed ? 'Seconds' : 'Reps') + '<input data-log="reps" inputmode="numeric" type="number" min="0" max="600" value="' + esc(log.reps ?? e.targetReps ?? e.repMin) + '"></label>' +
+    '<label>RPE<input data-log="rpe" inputmode="decimal" type="number" min="1" max="10" step="0.5" value="' + esc(log.rpe ?? '') + '"></label>' +
+    '<label>RIR<input data-log="rir" inputmode="numeric" type="number" min="0" max="10" value="' + esc(log.rir ?? '') + '"></label>' +
+    '<label class="check"><input data-log="done" type="checkbox"' + (log.done ? ' checked' : '') + '>Done</label></div>';
+}
+function workoutView(id) {
+  const s = session(id); if (!s) return empty('Session not found.');
+  const w = workout(s), c = client(s.clientId), clock = clockFor(id), coach = S.mode === 'coach';
+  if (!w) return head('Workout', niceDate(s.date)) + empty(coach ? 'No approved program covers this session. Generate and approve a block, then edit the session to attach it.' : 'Your coach hasn’t published this workout yet.');
+  return head((coach ? c.name + ' · ' : '') + w.label, niceDate(s.date) + ' · ' + timeText(s.time) + ' · ' + serviceOf(s), '<div class="row">' + button('Pre-workout check-in', 'checkIn', id) + (coach && s.status === 'booked' ? button(serviceOf(s) === online ? 'Mark completed' : 'Check in · use 1 credit', 'done', id, 'primary') : '') +
+      (!coach && !s.client_confirmed_at && s.status === 'booked' ? button('Confirm I attended', 'confirmAttend', id, 'primary') : '') + '</div>') +
+    '<div class="notice"><strong>' + titleCase(w.dayType) + '</strong> · ' + esc(w.reason) + (w.missing ? ' · No check-in yet' : '') + '</div>' +
+    '<section class="card"><div class="row spread"><div class="row">' + button(clock.started ? 'Pause' : 'Start timer', 'stopwatch', id) + '<span class="clock" id="stopwatch">0:00</span>' + button('Reset', 'resetClock', id) + '</div><div>Rest <span class="clock" id="restClock">Ready</span></div></div></section>' +
+    '<section class="card"><h2>Warm-up</h2><p>' + esc(w.warmup) + '</p>' + (w.methodNote ? '<p class="muted">' + esc(w.methodNote) + '</p>' : '') + '</section>' +
+    w.exercises.map((e, i) => '<article class="card"><h2>' + esc((e.group ? e.group + ' · ' : '') + e.exercise) + '</h2><p><b>' + esc(prescription(e)) + '</b>' + demo(e) + '</p><p class="muted">' + esc(e.tempo) + ' · ' + esc(e.rest) + ' sec rest</p>' +
+      (e.instructions ? '<details><summary>How to do it</summary><p>' + esc(e.instructions) + '</p><p><small>Easier: ' + esc(e.regression) + ' · Harder: ' + esc(e.progression) + '</small></p></details>' : '') +
+      Array.from({ length: e.sets }, (_, j) => setRow(s, e, i, j + 1)).join('') + '</article>').join('') +
+    '<section class="card"><h2>Cool-down</h2><p>' + esc(w.cooldown) + '</p></section>';
+}
+async function recordSet(row) {
+  const s = session(route().id), w = workout(s), [ei, setNo] = row.dataset.set.split('-').map(Number), e = w?.exercises[ei];
+  if (!e) return;
+  const v = {};
+  for (const input of row.querySelectorAll('input[data-log]:not([type=checkbox])')) { if (!input.checkValidity()) throw new Error('Check the weight, reps, RPE or RIR for this set.'); v[input.dataset.log] = input.value === '' ? null : number(input.value); }
+  const done = row.querySelector('[data-log=done]').checked;
+  if (done && v.reps === null) throw new Error('Enter reps or seconds first.');
+  const prior = D.logs.filter(l => l.done && l.clientId === s.clientId && l.exercise === e.exercise && !(l.sessionId === s.sessionId && number(l.setNo) === setNo));
+  const rec = { workspace_id: s.workspace_id, client_id: s.clientId, session_id: s.sessionId, exercise: e.exercise, set_no: setNo, ...v, done, logged_by: S.user.id, logged_at: new Date().toISOString() };
+  const saved = await q(sb.from('coachpilot_workout_logs').upsert(rec, { onConflict: 'session_id,exercise,set_no' }).select().single());
+  const m = mapLog(saved), k = D.logs.findIndex(l => l.sessionId === m.sessionId && l.exercise === m.exercise && number(l.setNo) === setNo);
+  if (k >= 0) D.logs[k] = m; else D.logs.push(m);
+  row.classList.toggle('done', done);
+  if (done) {
+    clockFor(s.sessionId).restEnd = Date.now() + number(e.rest) * 1000;
+    if (!e.timed && number(v.weight_kg) > 0 && prior.length && (number(v.weight_kg) > Math.max(...prior.map(l => number(l.weightKg))) || oneRM({ weightKg: v.weight_kg, reps: v.reps }) > Math.max(...prior.map(oneRM))))
+      notify('🏆 New personal record on ' + e.exercise + '!'); else notify('Set saved.');
+  }
+}
+function checkInDialog(id) {
+  const s = session(id), old = checkInFor(s) || {};
+  modal('Pre-workout check-in', '<p class="muted">1 = low, 5 = high.</p><div class="fields">' + ['sleep', 'energy', 'soreness', 'stress'].map(k => select(titleCase(k) + ' (1–5)', k, [1, 2, 3, 4, 5], old[k] || 3)).join('') + '</div>' +
+    area('Any pain or discomfort? (shared with coach only)', 'painNote', old.painNote), async f => {
+    const v = Object.fromEntries(f);
+    await q(sb.from('coachpilot_check_ins').insert({ workspace_id: s.workspace_id, client_id: s.clientId, session_id: id, sleep: number(v.sleep), energy: number(v.energy), soreness: number(v.soreness), stress: number(v.stress), pain_note: textValue(v.painNote, 1000) || null }));
+    await loadAll(); notify('Check-in saved. The workout adjusts to it.');
+  });
+}
+
+// ---------- Exercise library ----------
+function libraryView() {
+  const f = libraryFilter, coach = S.mode === 'coach';
+  const list = D.exercises.filter(e => (!f.p || e.movementPattern === f.p) && (!f.q || (e.exercise + ' ' + e.target_muscles + ' ' + e.equipment).toLowerCase().includes(f.q.toLowerCase())));
+  return head('Exercise library', list.length + ' exercises · tap one for instructions and a demo.', coach ? button('Add exercise', 'editLibrary', '', 'primary') : '') +
+    '<div class="fields"><label>Search<input type="search" id="libSearch" value="' + esc(f.q) + '" placeholder="Name, muscle or equipment"></label><label>Movement pattern<select data-change="libPattern">' + options([['', 'All patterns'], ...patterns], f.p) + '</select></label></div>' +
+    '<div class="grid">' + list.map(e => '<details class="card"><summary><b>' + esc(e.exercise) + '</b> <span class="tag">' + esc(e.movementPattern) + '</span>' + (e.gentle ? ' <span class="tag">gentle</span>' : '') + '</summary>' +
+      '<p><b>Targets:</b> ' + esc(e.target_muscles || '—') + '<br><b>Equipment:</b> ' + esc(e.equipment || 'Bodyweight') + '</p><p>' + esc(e.instructions || '') + '</p><p><small>Easier: ' + esc(e.regression || '—') + ' · Harder: ' + esc(e.progression || '—') + (e.tags ? ' · Safe with: ' + esc(e.tags) + ' limitations' : '') + '</small></p>' +
+      (safeURL(e.videoURL) ? '<p><a href="' + esc(safeURL(e.videoURL)) + '" target="_blank" rel="noopener noreferrer">Watch demo video ↗</a></p>' : '') +
+      (coach && e.workspace_id ? button('Edit', 'editLibrary', e.id) : coach ? '<p class="muted"><small>Shared library exercise. Add your own version to change it.</small></p>' : '') + '</details>').join('') + '</div>';
+}
+function editLibrary(id) {
+  const old = D.exercises.find(e => e.id === id) || {};
+  modal(id ? 'Edit exercise' : 'Add exercise', '<div class="fields">' + field('Name', 'name', old.name, 'text', 'required maxlength="120"') + select('Movement pattern', 'pattern', patterns, old.movement_pattern) +
+    field('Target muscles', 'muscles', old.target_muscles, 'text', 'maxlength="200"') + field('Easier option', 'regression', old.regression, 'text', 'maxlength="120"') + field('Harder option', 'progression', old.progression, 'text', 'maxlength="120"') + '</div>' +
+    '<fieldset style="border:1px solid var(--line);border-radius:12px;margin:0 0 12px"><legend>Equipment needed</legend><div class="row">' + tools.map(t => '<label class="check"><input type="checkbox" name="equipment" value="' + t + '"' + ((old.equipment || '').includes(t) ? ' checked' : '') + '>' + t + '</label>').join('') + '</div></fieldset>' +
+    '<fieldset style="border:1px solid var(--line);border-radius:12px;margin:0 0 12px"><legend>Safe for clients with</legend><div class="row"><label class="check"><input type="checkbox" name="tags" value="knee"' + ((old.tags || '').includes('knee') ? ' checked' : '') + '>Knee limitations</label><label class="check"><input type="checkbox" name="tags" value="back"' + ((old.tags || '').includes('back') ? ' checked' : '') + '>Back limitations</label><label class="check"><input type="checkbox" name="gentle"' + (old.gentle ? ' checked' : '') + '>Gentle (other limitations)</label></div></fieldset>' +
+    area('Instructions', 'instructions', old.instructions, 2000) + field('HTTPS video demo link', 'video', old.video_url, 'url', 'maxlength="500"'), async f => {
+    const v = Object.fromEntries(f);
+    if (v.video && !safeURL(v.video)) throw new Error('Use an HTTPS video link.');
+    const row = { workspace_id: S.ws.id, name: textValue(v.name, 120), movement_pattern: v.pattern, target_muscles: textValue(v.muscles, 200), regression: textValue(v.regression, 120), progression: textValue(v.progression, 120),
+      equipment: f.getAll('equipment'), tags: f.getAll('tags'), gentle: f.get('gentle') === 'on', instructions: textValue(v.instructions, 2000), video_url: safeURL(v.video) || null };
+    if (id) await q(sb.from('coachpilot_exercises').update(row).eq('id', id)); else await q(sb.from('coachpilot_exercises').insert(row));
+    await loadAll(); notify('Exercise saved.');
+  });
+}
+
+// ---------- Habits (coach and client) ----------
+function habitsView(id) {
+  const coach = S.mode === 'coach';
+  if (coach && !D.clients.length) return head('Habits', 'Daily habits per client.') + empty('Add a client first.');
+  if (coach) selected = id || selected || D.clients[0].clientId;
+  const cid = coach ? selected : S.me.id;
+  const habits = D.habits.filter(h => h.client_id === cid && h.active);
+  const dates = Array.from({ length: 7 }, (_, i) => shift(habitWeek, i)), today = manilaDate();
+  const status = (h, d) => D.habitLogs.find(l => l.habit_id === h.id && l.log_date === d)?.status || 0;
+  const total = habits.length * dates.filter(d => d <= today).length, done = habits.reduce((t, h) => t + dates.filter(d => status(h, d) === 1).length, 0);
+  return head('Habit tracker', 'Tap a square: ✓ done · × missed · blank not logged.', coach ? '<div class="row" style="align-items:end">' + clientPicker(cid, 'pickHabitClient') + button('Edit habits', 'editHabits', cid) + '</div>' : '') +
+    '<div class="row spread" style="margin-bottom:10px">' + button('← Previous week', 'habitWeek', '-7') + '<b>Week of ' + esc(niceDate(habitWeek)) + '</b>' + button('Next week →', 'habitWeek', '7') + '</div>' +
+    '<section class="card">' + (habits.length ? '<div class="habits"><b>Habit</b>' + dates.map(d => '<small' + (d === today ? ' style="font-weight:800;color:var(--ink)"' : '') + '>' + esc(niceDate(d).split(',')[0]) + '<br>' + d.slice(8) + '</small>').join('') +
+      habits.map(h => '<span>' + esc(h.name) + '</span>' + dates.map(d => { const v = status(h, d); return '<button type="button" class="cell s' + v + '" data-action="habitCell" data-id="' + esc(h.id + '|' + d) + '" aria-label="' + esc(h.name + ' ' + d + ' ' + ['not logged', 'done', 'missed'][v]) + '"' + (d > today ? ' disabled' : '') + '>' + (v === 1 ? '✓' : v === 2 ? '×' : '') + '</button>'; }).join('')).join('') + '</div>' +
+      '<p class="line">' + done + ' of ' + total + ' logged days done this week</p><div class="bar"><i style="width:' + (total ? Math.round(done / total * 100) : 0) + '%"></i></div>'
+      : empty(coach ? 'No habits yet. Use “Edit habits” to add them.' : 'Your coach hasn’t set habits yet.')) + '</section>';
+}
+async function habitCell(ref) {
+  const [hid, date] = ref.split('|'), h = D.habits.find(x => x.id === hid); if (!h) return;
+  const cur = D.habitLogs.find(l => l.habit_id === hid && l.log_date === date), next = ((cur?.status || 0) + 1) % 3;
+  if (next === 0) await q(sb.from('coachpilot_habit_logs').delete().eq('habit_id', hid).eq('log_date', date));
+  else await q(sb.from('coachpilot_habit_logs').upsert({ habit_id: hid, workspace_id: h.workspace_id, client_id: h.client_id, log_date: date, status: next }));
+  D.habitLogs = D.habitLogs.filter(l => !(l.habit_id === hid && l.log_date === date)); if (next) D.habitLogs.push({ habit_id: hid, log_date: date, status: next, client_id: h.client_id });
+}
+function editHabits(cid) {
+  const current = D.habits.filter(h => h.client_id === cid && h.active);
+  modal('Edit habits', area('One habit per line (up to 10)', 'names', (current.length ? current.map(h => h.name) : defaultHabits).join('\n'), 900), async f => {
+    const names = [...new Set(String(f.get('names')).split('\n').map(x => textValue(x, 80)).filter(Boolean))].slice(0, 10);
+    const keep = new Map(current.map(h => [h.name, h]));
+    for (const h of current) if (!names.includes(h.name)) await q(sb.from('coachpilot_habits').update({ active: false }).eq('id', h.id));
+    for (const [i, n] of names.entries()) { if (keep.has(n)) await q(sb.from('coachpilot_habits').update({ sort: i }).eq('id', keep.get(n).id)); else await q(sb.from('coachpilot_habits').insert({ workspace_id: S.ws.id, client_id: cid, name: n, sort: i })); }
+    await loadAll(); notify('Habits saved.');
+  });
+}
+
+// ---------- Progress & historical lifts ----------
+function progressView(id, asPage) {
+  const logs = D.logs.filter(l => l.clientId === id && l.done && number(l.weightKg) > 0 && number(l.reps) > 0);
+  const byEx = new Map();
+  for (const l of logs) { const s = session(l.sessionId); const d = s?.date || String(l.logged_at).slice(0, 10); const x = byEx.get(l.exercise) || { best: 0, e1: 0, last: '', count: 0, first: null };
+    x.best = Math.max(x.best, number(l.weightKg)); x.e1 = Math.max(x.e1, oneRM(l)); x.count++; if (d > x.last) x.last = d; if (!x.first || d < x.first.d) x.first = { d, e1: oneRM(l) }; byEx.set(l.exercise, x); }
+  const rows = [...byEx.entries()].sort((a, b) => b[1].last.localeCompare(a[1].last));
+  const done = D.sessions.filter(s => s.clientId === id && s.status === 'done').length, charged = D.sessions.filter(s => s.clientId === id && ['done', 'no-show', 'late-cancel'].includes(s.status)).length;
+  const maxE1 = Math.max(1, ...rows.map(r => r[1].e1));
+  return (asPage ? head('My progress', 'Your strength and attendance, updated after every logged set.') : '') +
+    '<section class="card"><h2>Strength & attendance</h2><div class="grid" style="margin-bottom:10px"><div class="stat"><small>Sessions attended</small><b>' + done + '</b></div><div class="stat"><small>Attendance rate</small><b>' + (charged ? Math.round(done / charged * 100) + '%' : '—') + '</b></div><div class="stat"><small>Lifts tracked</small><b>' + rows.length + '</b></div></div>' +
+    (rows.length ? '<div class="scroll"><table><thead><tr><th>Exercise</th><th class="n">Best kg</th><th class="n">Est. 1RM</th><th class="n">Change</th><th>Last done</th><th style="width:25%">Strength</th></tr></thead><tbody>' +
+      rows.map(([n, x]) => { const ch = x.first ? round(x.e1 - x.first.e1) : 0; return '<tr><td>' + esc(n) + '</td><td class="n">' + x.best + '</td><td class="n">' + x.e1 + '</td><td class="n">' + (ch > 0 ? '+' : '') + ch + '</td><td>' + esc(x.last) + '</td><td><div class="bar"><i style="width:' + Math.round(x.e1 / maxE1 * 100) + '%"></i></div></td></tr>'; }).join('') + '</tbody></table></div>'
+      : '<p class="muted">No weighted sets logged yet. Lifts appear here after the first workout.</p>') + '</section>';
+}
+
+// ---------- Settings (coach) ----------
+function settingsView() {
+  const w = S.ws;
+  return head('Settings', 'Business details, security and backups.') + '<div class="grid">' +
+    '<section class="card"><h2>Business</h2><form id="wsSettings"><div class="fields">' + field('Business name', 'name', w.name, 'text', 'required maxlength="120"') + field('Coach mobile', 'coach_mobile', w.coach_mobile, 'tel', 'maxlength="40"') +
+      field('Coach email', 'coach_email', w.coach_email, 'email', 'maxlength="200"') + field('Load increase (kg)', 'load_step', w.load_step, 'number', 'min="0.5" max="5" step="0.25" required') + '</div><button class="primary">Save</button></form></section>' +
+    '<section class="card"><h2>Account & security</h2><p>Signed in as ' + esc(S.user.email) + '</p><div class="row">' + button('Change password', 'changePassword') + button('Sign out', 'signOut', '', 'danger') + '</div>' +
+      '<p class="line muted"><small>Every table is protected by Row Level Security. Coaches only see their own workspace; clients only see their own records and never see coach-only notes.</small></p></section>' +
+    '<section class="card"><h2>Backup</h2><p>Download a copy of every record in your workspace (clients, notes, programs, sessions, logs, credits, habits).</p><p class="muted"><small>Contains private client information. Keep it in a private folder.</small></p>' + button('Download backup (JSON)', 'backup', '', 'primary') + '</section>' +
+    '<section class="card"><h2>Recent activity</h2><div id="audit"><button type="button" data-action="loadAudit">Show audit log</button></div></section>' +
+    '<section class="card"><h2>Platform plans</h2><p>Private beta: every feature unlocked, unlimited clients. Subscriptions and payments are not active.</p><p class="muted">Plan: ' + esc(w.plan) + '</p></section></div>';
+}
+async function backup() {
+  const ws = S.ws.id, tables = ['coachpilot_clients', 'coachpilot_client_private', 'coachpilot_programs', 'coachpilot_sessions', 'coachpilot_workout_logs', 'coachpilot_check_ins', 'coachpilot_credit_ledger', 'coachpilot_habits', 'coachpilot_habit_logs', 'coachpilot_exercises'];
+  const out = { schema: 'coachpilot-backup-v1', exported_at: new Date().toISOString(), workspace: S.ws };
+  for (const t of tables) out[t] = await q(sb.from(t).select('*').eq('workspace_id', ws));
+  download(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }), 'coachpilot-backup-' + manilaDate() + '.json');
+  notify('Backup downloaded.');
+}
+
+// ---------- Client views ----------
+function clientHome() {
+  const c = client(S.me.id), today = manilaDate();
+  const upcoming = ordered(D.sessions.filter(s => s.date >= today && s.status === 'booked')).slice(0, 4);
+  const approved = blocks(c.clientId).filter(b => b.status === 'approved');
+  const habits = D.habits.filter(h => h.active), status = h => D.habitLogs.find(l => l.habit_id === h.id && l.log_date === today)?.status || 0;
+  const balances = services.filter(p => p !== online && D.ledger.some(r => r.service === p));
+  return '<h1>Hi, ' + esc(c.name.split(' ')[0]) + '!</h1><p class="muted">Small steps. Stronger you.</p>' +
+    '<div class="goal"><small>Your goal</small><b>' + esc(c.goal || 'Your coach will set this with you') + '</b></div>' +
+    '<div class="grid">' +
+    '<section class="card"><h2>Next sessions</h2>' + (upcoming.map(s => '<div class="list-row"><span><b>' + esc(niceDate(s.date)) + '</b> · ' + timeText(s.time) + '<br><small>' + esc(s.dayLabel || serviceOf(s)) + (s.client_confirmed_at ? ' · confirmed' : '') + '</small></span>' + (planFor(s) ? button('Open', 'openWorkout', s.sessionId, 'primary') : '') + '</div>').join('') || '<p class="muted">No upcoming sessions booked.</p>') + '</section>' +
+    '<section class="card"><h2>Session credits</h2>' + (balances.map(p => '<div class="list-row"><span>' + esc(p) + '</span><b>' + credits(c.clientId, p) + ' left</b></div>').join('') || '<p class="muted">No package recorded yet.</p>') + '</section>' +
+    '<section class="card"><h2>Today’s habits</h2>' + (habits.map(h => '<div class="list-row"><span>' + esc(h.name) + '</span><button type="button" class="' + (status(h) === 1 ? 'primary' : '') + '" data-action="habitDone" data-id="' + esc(h.id) + '">' + (status(h) === 1 ? 'Done ✓' : 'Done') + '</button></div>').join('') || '<p class="muted">No habits yet.</p>') + '</section>' +
+    '<section class="card"><h2>Program</h2>' + (approved.length ? '<p>Block ' + approved.at(-1).blockNumber + ' · ' + approved.at(-1).weeks + ' weeks</p>' + button('View my program', 'goProgram', '', 'primary') : '<p class="muted">Your coach is preparing your program.</p>') + '</section>' +
+    '</div>';
+}
+function clientProgram() {
+  const c = client(S.me.id), list = blocks(c.clientId).filter(b => b.status === 'approved').reverse();
+  if (!list.length) return head('My program', '') + empty('Your coach hasn’t published a program yet.');
+  return head('My program', 'Your complete weekly plan. Tap “Demo video” to see each exercise.') + '<div class="goal"><small>Your goal</small><b>' + esc(c.goal || '') + '</b></div>' +
+    list.map((b, idx) => { const plan = definition(b); return '<details class="card"' + (!idx ? ' open' : '') + '><summary><b>Block ' + b.blockNumber + '</b> · from ' + esc(niceDate(b.startDate)) + ' · ' + b.weeks + ' weeks</summary><p>' + esc(plan.blockGoal) + '</p>' + button('Download / print', 'printProgram', b.id) +
+      '<div class="grid" style="margin-top:12px">' + plan.days.map(day => '<section class="card"><h3>' + esc(day.label + (day.focus ? ' · ' + day.focus : '')) + '</h3><p><small>' + esc(day.warmup) + '</small></p>' +
+        day.exercises.map(e => '<div class="line"><strong>' + esc((e.group ? e.group + ' · ' : '') + e.exercise) + '</strong><p>' + esc(prescription(e)) + ' · ' + esc(e.rest) + ' sec rest' + demo(e) + '</p><small>' + esc(e.tempo) + '</small>' + (e.instructions ? '<details><summary>How to do it</summary><p>' + esc(e.instructions) + '</p></details>' : '') + '</div>').join('') +
+        '<p class="line"><small>' + esc(day.cooldown) + '</small></p></section>').join('') + '</div></details>'; }).join('');
+}
+function clientWorkouts() {
+  const rows = ordered(D.sessions.filter(s => s.status !== 'cancelled')).reverse().slice(0, 40);
+  return head('Workouts', 'Open a session to see the workout and log your weights, reps and RPE.') +
+    (rows.map(s => '<div class="card row spread"><span><b>' + esc(niceDate(s.date)) + '</b> · ' + timeText(s.time) + ' · <span class="tag">' + esc(s.status) + '</span><br><small>' + esc(s.dayLabel || serviceOf(s)) + '</small></span>' + (planFor(s) ? button('Open workout', 'openWorkout', s.sessionId, s.date === manilaDate() ? 'primary' : '') : '<small class="muted">No workout</small>') + '</div>').join('') || empty('No sessions yet.'));
+}
+function accountView() {
+  return head('Account', '') + '<section class="card"><p>Signed in as ' + esc(S.user.email) + '</p><p class="muted">Coach: ' + esc(S.ws?.name || '') + (S.ws?.coach_mobile ? ' · ' + esc(S.ws.coach_mobile) : '') + '</p><div class="row">' + button('Change password', 'changePassword') + button('Sign out', 'signOut', '', 'danger') + '</div></section>' + libraryView();
+}
+
+// ---------- Event wiring ----------
+const actions = {
+  retry: () => boot(), sync: () => refresh(false), signOut: async () => { await sb.auth.signOut(); },
+  changePassword: () => modal('Change password', field('New password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"'), async f => { await q(sb.auth.updateUser({ password: f.get('password') })); notify('Password changed.'); }),
+  goClient: id => go('client/' + id), gotoProgram: id => go('program/' + id), gotoHabits: id => go('habits/' + id), goProgram: () => go('myprogram'),
+  editClient: id => editClient(id), addCredits: id => creditsDialog(id, 1), removeCredits: id => creditsDialog(id, -1), invite: id => inviteClient(id),
+  revoke: async id => { if (!await confirmBox('Revoke ' + client(id).name + '’s access? They will no longer see their program or sessions. Their records stay with you.', 'Revoke', true)) return; await q(sb.rpc('cp_revoke_client', { cid: id })); await loadAll(); notify('Access revoked.'); },
+  bookFor: id => editSession('', id), openSession: id => go('workout/' + id), openWorkout: id => go('workout/' + id),
+  generate, editExercise, swap: ref => swapExercise(ref), addExercise: ref => swapExercise(ref, true), moveUp: r => changeOrder(r, 'moveUp'), moveDown: r => changeOrder(r, 'moveDown'), deleteExercise: r => changeOrder(r, 'deleteExercise'),
+  approve: async id => { await q(sb.from('coachpilot_programs').update({ status: 'approved', approved_at: new Date().toISOString() }).eq('id', id)); await loadAll(); notify('Approved. Your client can now see this block.'); },
+  unapprove: async id => { await q(sb.from('coachpilot_programs').update({ status: 'draft' }).eq('id', id)); await loadAll(); notify('Moved back to draft.'); },
+  deleteBlock: async id => { if (!await confirmBox('Delete this program block? Logged workouts stay saved.', 'Delete', true)) return; await q(sb.from('coachpilot_programs').delete().eq('id', id)); await loadAll(); },
+  printProgram, editSession: id => editSession(id),
+  removeSession: async id => { const s = session(id); if (!await confirmBox('Delete this session' + (s.creditCharged ? ' and restore its credit' : '') + '?', 'Delete', true)) return;
+    if (s.creditCharged) await q(sb.from('coachpilot_sessions').update({ status: 'cancelled' }).eq('id', id)); await q(sb.from('coachpilot_sessions').delete().eq('id', id)); $('dialog').close(); await loadAll(); notify('Session deleted.'); },
+  done: id => attendance(id, 'done'), noShow: id => attendance(id, 'no-show'), cancel: id => attendance(id, 'cancelled'), sessionMessage: id => copy(sessionMessage(session(id))),
+  checkIn: checkInDialog, confirmAttend: async id => { await q(sb.rpc('cp_client_confirm', { sid: id })); await loadAll(); notify('Thanks! Your coach can see you attended.'); },
+  stopwatch: id => { const c = clockFor(id); if (c.started) { c.elapsed += Date.now() - c.started; c.started = 0; } else c.started = Date.now(); },
+  resetClock: id => { const c = clockFor(id); c.started = 0; c.elapsed = 0; c.restEnd = 0; },
+  editLibrary: id => editLibrary(id), habitCell, editHabits, habitWeek: n => { habitWeek = shift(habitWeek, Number(n)); },
+  habitDone: async hid => { await habitCell(hid + '|' + manilaDate()); const cur = D.habitLogs.find(l => l.habit_id === hid && l.log_date === manilaDate()); if (cur?.status === 2) await habitCell(hid + '|' + manilaDate()); },
+  backup, loadAudit: async () => { const rows = await q(sb.from('coachpilot_audit_logs').select('*').eq('workspace_id', S.ws.id).order('at', { ascending: false }).limit(25));
+    $('audit').innerHTML = rows.map(r => '<p class="line"><small>' + esc(new Date(r.at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })) + ' · ' + esc(r.action) + ' · ' + esc(r.table_name.replace('coachpilot_', '')) + (r.actor === S.user.id ? ' · you' : '') + '</small></p>').join('') || '<p class="muted">No activity yet.</p>'; }
+};
+const noRedraw = new Set(['sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
+document.addEventListener('click', async e => {
+  const auth = e.target.closest('[data-auth]'); if (auth) { authView(auth.dataset.auth); return; }
+  const nav = e.target.closest('[data-go]'); if (nav) { go(nav.dataset.go); return; }
+  const c = e.target.closest('button[data-action]'); if (!c || !actions[c.dataset.action]) return;
+  const a = c.dataset.action;
+  c.disabled = true;
+  try { await actions[a](c.dataset.id); if (!$('dialog').open && !noRedraw.has(a)) render(); }
+  catch (err) { notify(friendly(err), true); }
+  finally { if (c.isConnected) c.disabled = false; }
+});
+document.addEventListener('change', async e => {
+  const t = e.target;
+  try {
+    const ch = t.dataset.change;
+    if (ch === 'pickProgramClient') go('program/' + t.value);
+    if (ch === 'pickHabitClient') go('habits/' + t.value);
+    if (ch === 'filterClient') { sessionFilter.client = t.value; render(); }
+    if (ch === 'filterDate') { sessionFilter.date = t.value; render(); }
+    if (ch === 'libPattern') { libraryFilter.p = t.value; render(); }
+    const row = t.closest('[data-set]');
+    if (row && t.dataset.log && (t.dataset.log === 'done' || row.querySelector('[data-log=done]').checked)) await recordSet(row);
+  } catch (err) { if (t.dataset.log === 'done') t.checked = !t.checked; notify(friendly(err), true); }
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'memberSearch' || t.id === 'libSearch') {
+    if (t.id === 'memberSearch') memberSearch = t.value; else libraryFilter.q = t.value;
+    const pos = t.selectionStart; render(); const n = $(t.id); if (n) { n.focus(); n.setSelectionRange(pos, pos); }
+  }
+});
+document.addEventListener('submit', async e => {
+  const f = e.target;
+  if (f.id === 'wsForm') {
+    e.preventDefault(); const btn = f.querySelector('button'); btn.disabled = true;
+    try { await q(sb.rpc('cp_create_workspace', { ws_name: textValue(new FormData(f).get('name'), 120) })); await boot(); go('today'); } catch (err) { notify(friendly(err), true); } finally { btn.disabled = false; }
+  }
+  if (f.id === 'wsSettings') {
+    e.preventDefault(); const v = Object.fromEntries(new FormData(f));
+    try { S.ws = await q(sb.from('coachpilot_workspaces').update({ name: textValue(v.name, 120), coach_mobile: textValue(v.coach_mobile, 40), coach_email: textValue(v.coach_email, 200), load_step: number(v.load_step, 2.5) }).eq('id', S.ws.id).select().single()); notify('Saved.'); render(); }
+    catch (err) { notify(friendly(err), true); }
+  }
+});
+window.addEventListener('online', () => { notify('Back online.'); refresh(); });
+window.addEventListener('offline', () => notify('You are offline. Changes can’t be saved until you reconnect.', true));
+
+if (linkError) { history.replaceState(null, '', location.pathname); setTimeout(() => notify(linkError.replace(/\+/g, ' ') + '. Ask your coach for a new link.', true), 300); }
+boot();
+})();

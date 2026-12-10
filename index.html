@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="theme-color" content="#0CA458">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://ybxhlhyxcueuzxvvvvil.supabase.co wss://ybxhlhyxcueuzxvvvvil.supabase.co; img-src 'self' data: blob:; base-uri 'self'; form-action 'self'">
+<title>CoachPilot AI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito+Sans:opsz,wght@6..12,400;6..12,600;6..12,750;6..12,800&display=swap">
+<style>
+/* VOICE warm, practical coach's notebook · IDEA the coach's clipboard: one client card, one plan, one set at a time
+   PICTURE the workout card with big set rows · COLOUR Fitness Achieve green on clean white · TYPE Nunito Sans · LAYOUT sidebar on desktop, top tabs on phone */
+:root{--g:#0CA458;--g2:#3EC381;--ink:#173f32;--muted:#527366;--line:#D9E0E2;--soft:#EAF8EF;--bg:#F7FAF8;--card:#fff;--warn:#B5452F;
+  color-scheme:light;font:16px/1.55 "Nunito Sans","Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--bg)}
+*{box-sizing:border-box;min-width:0}body{margin:0;overflow-x:clip}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+header{background:#E1F2E8;border-bottom:1px solid var(--line);padding:max(10px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 8px max(14px,env(safe-area-inset-left));position:sticky;top:0;z-index:5}
+@media(max-width:600px){.who{display:none}.top .row button{min-height:40px;padding:6px 10px;font-size:.9rem}}
+.top{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.brand{display:flex;gap:10px;align-items:center;font-weight:800;letter-spacing:-.02em;font-size:1.08rem}
+.mark{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:var(--g);color:#fff;font-size:.85rem}
+.who{font-size:.82rem;color:var(--muted)}
+nav{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:6px;margin-top:8px;padding-bottom:2px;scrollbar-width:none}nav button{flex:none}
+nav button{border-radius:22px;padding:8px 14px;background:#fff;min-height:40px;font-size:.9rem}
+nav button[aria-current=page]{background:var(--g);color:#fff;border-color:var(--g)}
+main{max-width:1180px;margin:auto;padding:20px max(14px,env(safe-area-inset-right)) 80px max(14px,env(safe-area-inset-left))}
+@media(min-width:1050px){header{position:fixed;inset:0 auto 0 0;width:220px;overflow:auto;border-right:1px solid var(--line);border-bottom:0}.top{display:block}.top .row{margin-top:10px}nav{display:grid}nav button{text-align:left;border-radius:10px}body{padding-left:220px}}
+h1{font-size:clamp(1.7rem,4vw,2.5rem);line-height:1.1;letter-spacing:-.035em;margin:0 0 6px;text-wrap:balance}
+h2{font-size:1.3rem;letter-spacing:-.02em;margin:0 0 10px}h3{font-size:1.05rem;margin:0 0 6px}p{margin:0 0 8px}
+.muted,small{color:var(--muted)}small{font-size:.85rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:clamp(14px,3vw,22px);margin:0 0 14px;box-shadow:0 4px 18px #0ca4580a}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:start}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.spread{justify-content:space-between}
+.fields{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));margin-bottom:12px}
+label{display:grid;gap:4px;font-size:.88rem;font-weight:600}
+input,select,textarea,button{font:inherit;color:inherit;border:1px solid #C6D9CD;border-radius:10px;min-height:44px;padding:8px 12px;background:#fff}
+input,select,textarea{width:100%;font-size:16px}textarea{min-height:84px}
+input[type=checkbox]{width:24px;min-height:24px;accent-color:var(--g)}
+button{cursor:pointer;font-weight:650}button.primary{background:var(--g);border-color:var(--g);color:#fff}button.danger{color:var(--warn);border-color:#e7c3bb}
+button:disabled{opacity:.5;cursor:default}:focus-visible{outline:3px solid #2f8a5e;outline-offset:2px}
+a{color:#08703d}
+.tag{display:inline-block;background:var(--soft);border-radius:20px;padding:2px 10px;font-size:.8rem;font-weight:700}
+.tag.warn{background:#fbe7e2;color:var(--warn)}
+.goal{background:linear-gradient(135deg,var(--g),var(--g2));color:#fff;border-radius:18px;padding:16px 18px;margin:0 0 14px}
+.goal small{color:#e9fff2;text-transform:none}.goal b{display:block;font-size:1.35rem;line-height:1.2}
+.notice{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 12px}
+.line{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
+.stat{display:grid;gap:2px}.stat b{font-size:1.6rem;line-height:1}
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,74px),1fr));gap:6px;align-items:end;margin:8px 0;padding:8px;border-radius:12px;background:#F4FAF6}
+.set.done{background:#DDF3E5}
+.check{display:flex;align-items:center;gap:6px;min-height:44px}
+.list-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 4px;border-bottom:1px solid var(--line)}
+.list-row button.linkish{border:0;background:none;text-align:left;padding:0;min-height:44px;font-weight:700}
+.avatar{display:inline-grid;place-items:center;width:36px;height:36px;border-radius:50%;background:#d4eddf;margin-right:8px;font-size:.8rem;font-weight:800}
+.habits{display:grid;grid-template-columns:minmax(110px,2fr) repeat(7,minmax(30px,1fr));gap:5px;align-items:center}
+.habits small{text-align:center;font-size:.72rem}.cell{min-height:38px;padding:0;border:0;border-radius:8px;background:#e9eeeb;font-weight:800}
+.cell.s1{background:var(--g);color:#fff}.cell.s2{background:#f5c9c9;color:#7a2a1b}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:.92rem}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar{height:8px;border-radius:8px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--g)}
+.clock{font-variant-numeric:tabular-nums;font-weight:800;font-size:1.2rem}
+dialog{width:min(94vw,640px);border:1px solid var(--line);border-radius:18px;padding:18px;color:var(--ink);max-height:90dvh}
+dialog::backdrop{background:#10271db0}
+#toast{position:fixed;bottom:max(12px,env(safe-area-inset-bottom));right:12px;left:12px;margin:auto;max-width:420px;background:var(--ink);color:#fff;border-radius:12px;padding:12px 16px;z-index:20}
+#toast:empty{display:none}#toast.err{background:var(--warn)}
+.loading{display:flex;gap:10px;align-items:center;color:var(--muted);padding:30px 0}
+.spin{width:22px;height:22px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--g);animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(1turn)}}
+.auth{max-width:440px;margin:6vh auto}.auth .hero{background:linear-gradient(135deg,var(--g),var(--g2));color:#fff;border-radius:22px;padding:26px;margin-bottom:16px}
+.auth .hero h1{color:#fff}.tabs2{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px}
+.tabs2 button[aria-pressed=true]{background:var(--ink);color:#fff}
+#print{display:none}
+body:has(#header[hidden]){padding-left:0}
+@media print{body{padding:0!important;background:#fff}header,main,#toast,dialog{display:none!important}#print{display:block;font:12pt/1.4 "Nunito Sans",Arial,sans-serif;color:#000}
+ #print h1{font-size:20pt}#print table{width:100%;border-collapse:collapse;margin-bottom:14pt}#print th,#print td{border:1px solid #999;padding:4pt;font-size:10pt}#print .day{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header id="header" hidden>
+  <div class="top">
+    <div class="brand"><span class="mark" aria-hidden="true">CP</span><span id="brandName">CoachPilot</span></div>
+    <div class="row"><button type="button" id="backBtn" aria-label="Back">← Back</button><button type="button" id="homeBtn">Dashboard</button></div>
+  </div>
+  <p class="who" id="who"></p>
+  <nav id="nav" aria-label="Main"></nav>
+</header>
+<main id="app"><div class="loading"><span class="spin"></span>Loading CoachPilot…</div></main>
+<div id="print" aria-hidden="true"></div>
+<dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript><p style="padding:20px">CoachPilot needs JavaScript. Open this page in Safari or Chrome.</p></noscript>
+<script src="vendor/supabase.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

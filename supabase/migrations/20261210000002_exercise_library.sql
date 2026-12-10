@@ -1,0 +1,41 @@
+-- Shared exercise library (workspace_id null = visible to every coach and client).
+-- video_url starts as a YouTube search for the movement; coaches can replace it with their own demo.
+insert into public.coachpilot_exercises (name, movement_pattern, equipment, target_muscles, tags, gentle, regression, progression, instructions, video_url)
+select n, p, e::text[], m, t::text[], g, r, pr, i,
+  'https://www.youtube.com/results?search_query=' || replace(n,' ','+') || '+exercise+form'
+from (values
+ ('Chair sit-to-stand','Squat','{Chair}','Quads, glutes','{}'::text[],false,'Supported shallow sit-to-stand','Dumbbell chair sit-to-stand','Sit tall, feet hip-width. Lean slightly forward and stand up without using hands. Sit back down slowly.'),
+ ('Supported shallow sit-to-stand','Squat','{Chair}','Quads, glutes','{knee}',false,'Standing quad set','Chair sit-to-stand','Hold a stable support. Lower only to a pain-free depth, then stand tall.'),
+ ('Shallow squat to comfortable depth','Squat','{}','Quads, glutes','{knee}',false,'Standing quad set','Goblet squat','Squat only as low as feels comfortable. Knees track over toes.'),
+ ('Standing quad set','Squat','{}','Quads','{knee}',true,'Gentle quad contraction','Shallow squat to comfortable depth','Stand tall, tighten the front of the thigh for 5 seconds, relax.'),
+ ('Dumbbell chair sit-to-stand','Squat','{Dumbbells,Chair}','Quads, glutes','{}',false,'Chair sit-to-stand','Goblet squat','Hold a dumbbell at the chest and stand up from the chair with control.'),
+ ('Goblet squat','Squat','{Kettlebells}','Quads, glutes, core','{}',false,'Shallow squat to comfortable depth','Tempo goblet squat','Hold the bell at the chest, sit between the hips, keep the chest up and drive through the whole foot.'),
+ ('Barbell squat','Squat','{Barbell}','Quads, glutes, back','{}',false,'Goblet squat','Tempo barbell squat','Bar on upper back, brace, sit down and back, stand by driving the floor away.'),
+ ('Hip hinge drill','Hinge','{}','Hamstrings, glutes','{knee}',false,'Short-range hip hinge','Dumbbell Romanian deadlift','Soft knees, push hips back keeping a long spine, then squeeze glutes to stand.'),
+ ('Dumbbell Romanian deadlift','Hinge','{Dumbbells}','Hamstrings, glutes','{knee}',false,'Hip hinge drill','Tempo dumbbell Romanian deadlift','Dumbbells close to the legs, hinge until a hamstring stretch, stand tall.'),
+ ('Kettlebell Romanian deadlift','Hinge','{Kettlebells}','Hamstrings, glutes','{knee}',false,'Hip hinge drill','Kettlebell swing','Hinge with the bell close to the body, keep the back long.'),
+ ('Barbell Romanian deadlift','Hinge','{Barbell}','Hamstrings, glutes, back','{knee}',false,'Dumbbell Romanian deadlift','Tempo barbell Romanian deadlift','Bar slides down the thighs as hips move back, stop at mid-shin or before the back rounds.'),
+ ('Glute bridge','Hinge','{Mat}','Glutes','{knee,back}',true,'Short-range glute bridge','Hip thrust','Lie on back, knees bent, squeeze glutes to lift hips, lower slowly.'),
+ ('Standing glute squeeze','Hinge','{}','Glutes','{knee,back}',true,'Gentle glute squeeze','Hip hinge drill','Stand tall and squeeze the glutes for 5 seconds.'),
+ ('Wall push-up','Push','{}','Chest, triceps','{knee,back}',true,'Reduce lean','Incline push-up','Hands on wall, body straight, lower chest toward the wall and press away.'),
+ ('Dumbbell floor press','Push','{Dumbbells}','Chest, triceps','{knee}',false,'Wall push-up','Dumbbell bench press','Lie on the floor, press dumbbells up, lower until elbows touch the floor.'),
+ ('Dumbbell bench press','Push','{Dumbbells,Bench}','Chest, shoulders, triceps','{knee}',false,'Dumbbell floor press','Paused dumbbell bench press','Feet planted, shoulder blades back, lower to chest level and press up.'),
+ ('Half-kneeling dumbbell press','Push','{Dumbbells}','Shoulders, triceps, core','{knee}',false,'Landmine-style press','Standing dumbbell press','Kneel on one knee, brace and press the dumbbell overhead without arching.'),
+ ('Standing scapular retraction','Pull','{}','Upper back','{knee,back}',true,'Short-range scapular squeeze','Band pull-apart','Squeeze shoulder blades together and down, hold 3 seconds.'),
+ ('Band pull-apart','Pull','{Bands}','Rear delts, upper back','{knee,back}',false,'Standing scapular retraction','Slow band pull-apart','Arms straight, pull the band apart to the chest, control the return.'),
+ ('Chair-supported dumbbell row','Pull','{Dumbbells,Chair}','Lats, upper back','{knee}',false,'Standing scapular retraction','Bench-supported dumbbell row','Hand on chair, flat back, row the dumbbell to the hip.'),
+ ('Bench-supported dumbbell row','Pull','{Dumbbells,Bench}','Lats, upper back','{knee}',false,'Chair-supported dumbbell row','Paused supported row','Knee and hand on bench, row to the hip, lower with control.'),
+ ('Supported standing hip abduction','Single leg','{Chair}','Glute medius','{knee,back}',false,'Standing weight shift','Band hip abduction','Hold support, lift the leg out to the side without leaning.'),
+ ('Standing weight shift','Single leg','{}','Hips, balance','{knee,back}',true,'Smaller weight shift','Supported standing hip abduction','Shift weight slowly from one foot to the other, staying tall.'),
+ ('Supported reverse lunge','Single leg','{Chair}','Quads, glutes','{}',false,'Standing weight shift','Dumbbell reverse lunge','Hold support, step back, lower the back knee, return.'),
+ ('Dumbbell split squat','Single leg','{Dumbbells}','Quads, glutes','{}',false,'Supported reverse lunge','Rear-foot elevated split squat','Staggered stance, lower straight down, front heel stays down.'),
+ ('Step-up','Single leg','{Bench}','Quads, glutes','{}',false,'Low step-up','Dumbbell step-up','Whole foot on the step, drive up through the front leg, step down slowly.'),
+ ('Dumbbell suitcase hold','Carry','{Dumbbells}','Core, grip','{knee}',false,'Standing tall hold','Dumbbell suitcase walk','Hold one dumbbell at the side, stand tall without leaning.'),
+ ('Kettlebell suitcase carry','Carry','{Kettlebells}','Core, grip','{knee}',false,'Standing tall hold','Longer suitcase carry','Walk tall with one bell at the side, resist leaning.'),
+ ('Standing tall hold','Carry','{}','Posture, core','{knee,back}',true,'Shorter upright hold','Dumbbell suitcase hold','Stand tall with ribs down and steady breathing.'),
+ ('Standing abdominal brace','Core','{}','Core','{knee,back}',true,'Relaxed breathing','Dead bug','Gently brace as if preparing for a cough, breathe behind the brace.'),
+ ('Dead bug','Core','{Mat}','Deep core','{knee}',false,'Standing abdominal brace','Slow dead bug','Lower back gently on the floor, extend opposite arm and leg slowly.'),
+ ('Wall plank','Core','{}','Core','{knee,back}',false,'Standing abdominal brace','Incline plank','Forearms on wall, body straight, hold with steady breathing.'),
+ ('Bird dog','Core','{Mat}','Core, back extensors','{knee}',false,'Quadruped arm reach','Bird dog with pause','On hands and knees, reach opposite arm and leg, keep hips level.'),
+ ('Pallof press','Core','{Bands}','Anti-rotation core','{knee,back}',false,'Standing abdominal brace','Split-stance Pallof press','Band at chest height to one side, press out and resist rotation.')
+) as x(n,p,e,m,t,g,r,pr,i);
