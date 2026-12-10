@@ -7,6 +7,11 @@
 <meta name="theme-color" content="#0CA458">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://ybxhlhyxcueuzxvvvvil.supabase.co wss://ybxhlhyxcueuzxvvvvil.supabase.co; img-src 'self' data: blob:; base-uri 'self'; form-action 'self'">
 <title>CoachPilot AI</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="CoachPilot">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito+Sans:opsz,wght@6..12,400;6..12,600;6..12,750;6..12,800&display=swap">
 <style>
@@ -70,6 +75,17 @@ dialog::backdrop{background:#10271db0}
 .auth .hero h1{color:#fff}.tabs2{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px}
 .tabs2 button[aria-pressed=true]{background:var(--ink);color:#fff}
 #print{display:none}
+.badge{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:#B5452F;color:#fff;font-size:.72rem;font-weight:800;margin-left:4px}
+.chip{border-radius:20px;min-height:36px;padding:4px 12px;font-size:.85rem;background:var(--soft)}
+.photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}.photos figure{margin:0}.photos img,.photos .ph{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;background:var(--line);display:block}
+.photos figcaption{display:flex;justify-content:space-between;align-items:center;font-size:.8rem;color:var(--muted)}.photos figcaption button{min-height:32px;padding:0 10px}
+.chat{max-height:55vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px}
+.msg{max-width:82%;align-self:flex-start;background:#F0F4F2;border-radius:14px 14px 14px 4px;padding:8px 12px}.msg p{margin:0}.msg small{font-size:.72rem}
+.msg.mine{align-self:flex-end;background:var(--g);color:#fff;border-radius:14px 14px 4px 14px}.msg.mine small{color:#e3fbec}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px}.stats .card{margin:0;padding:12px}.stats b{font-size:1.4rem}
+.list-row>button,.list-row>.row{flex:none}.list-row>span{min-width:0}
+.liftrow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:10px;border-radius:12px;background:#F4FAF6;margin:8px 0;align-items:end}.liftrow .wide{grid-column:1/-1}.liftrow .check{grid-column:1/-1;min-height:30px}
+code{background:var(--soft);padding:1px 5px;border-radius:5px;font-size:.85em;overflow-wrap:anywhere}
 body:has(#header[hidden]){padding-left:0}
 @media print{body{padding:0!important;background:#fff}header,main,#toast,dialog{display:none!important}#print{display:block;font:12pt/1.4 "Nunito Sans",Arial,sans-serif;color:#000}
  #print h1{font-size:20pt}#print table{width:100%;border-collapse:collapse;margin-bottom:14pt}#print th,#print td{border:1px solid #999;padding:4pt;font-size:10pt}#print .day{break-inside:avoid}}

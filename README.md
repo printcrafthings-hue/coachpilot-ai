@@ -1,4 +1,4 @@
-# CoachPilot AI · V0.7 private beta
+# CoachPilot AI · V0.8 private beta
 
 Cloud coaching platform for independent fitness coaches. A coach manages clients, programs, sessions, credits and habits; each client signs in to their own dashboard. It's kept separate from CoachCreator AI.
 
@@ -24,7 +24,21 @@ No client records are stored in this repository. The V0.6 HTML contained 10 real
 | Reports | Strength progression (best kg, e1RM, change), attendance | Same for self |
 | Settings | Business details, load step, backup (JSON), audit log, change password | Change password |
 
-Phase 2 (not built yet): invoices and payments, packages catalogue, nutrition logging and AI food photos, weekly check-in forms, multi-coach staff invites, subscription plans.
+### New in V0.8 (Everfit-style tracking)
+
+| Area | Coach | Client |
+|---|---|---|
+| Past lifts | **Paste notes** (e.g. `Nov 21: squat 30 kg x12; deadlift 25 kg x12`, `May 2025 lb: bench 25x3`) → preview → save; **Quick add** with recent-exercise chips and “Save & next”. lb auto-converted to kg. Programs use past lifts as starting loads and e1RM. | Sees own past lifts in Progress |
+| Body metrics | Weight, body fat, waist, hip, chest, arm, thigh, neck, calf with trend charts | Logs own weight/measurements |
+| Progress photos | Private storage; only coach and client can view (signed links, 1 hour) | Uploads from phone camera |
+| Weekly check-in | Review answers, reply with feedback, “needs review” badge | Weekly form: weight, energy, sleep, stress, hunger, adherence, wins, struggles, questions |
+| Chat | Per-client thread with unread badges | Chat with coach |
+| Nutrition | Set calories/protein/carbs/fat/water targets | Log meals (estimates), +250/+500 ml water, 7-day table |
+| Online workouts | — | **Start workout** from the program without a booked session; **Finish workout** (never uses credits) |
+| Today | “Needs attention”: unread messages, check-ins to review, clients with no workout in 7 days | Home shows new messages, check-in reminder, nutrition today |
+| Phone | Auto-update to the newest version, Add to Home Screen icon, sets saved offline and uploaded when signal returns | same |
+
+Not built yet: invoices and payments (PayMongo), package catalogue, AI food-photo estimates, multi-coach staff invites, subscription plans.
 
 ## Deploy / update
 
