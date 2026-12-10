@@ -73,7 +73,6 @@ const defaultHabits = ['Water intake', 'Protein every meal', 'Daily steps', 'Sle
 const S = { session: null, user: null, mode: 'loading', ws: null, me: null, lastSync: '' };
 const D = { clients: [], priv: {}, programs: [], sessions: [], logs: [], checkIns: [], ledger: [], exercises: [], habits: [], habitLogs: [], audit: [], hist: [], metrics: [], photos: [], weekly: [], messages: [], targets: [], food: [] };
 let selected = '', habitWeek = mondayOf(manilaDate()), sessionFilter = { client: '', date: '' }, libraryFilter = { q: '', p: '' }, memberSearch = '';
-const clocks = new Map();
 
 // Adapters: database rows → the shapes the V0.6 coaching engine uses.
 const mapClient = r => ({ ...r, clientId: r.id, daysPerWeek: r.days_per_week, sessionMinutes: r.session_minutes, trainingAgeMonths: r.training_age_months, startDate: r.start_date });
@@ -509,6 +508,7 @@ function render() {
     : { home: clientHome, myprogram: clientProgram, workouts: clientWorkouts, workout: () => workoutView(r.id), habits: () => habitsView(S.me.id), progress: clientProgressPage, account: accountView,
         checkin: () => checkinsView(), nutrition: () => nutritionView(), chat: () => chatView() };
   const view = views[r.name] || views[S.mode === 'coach' ? 'today' : 'home'];
+  document.body.classList.toggle('in-wk', r.name === 'workout');
   try { $('app').innerHTML = view(); }
   catch (e) { console.error(e); $('app').innerHTML = empty('This page could not be shown: ' + friendly(e)); }
   updateClocks();
@@ -795,50 +795,165 @@ function sessionMessage(s) {
   return 'Hi ' + c.name.split(' ')[0] + '! See you ' + (s.date === manilaDate() ? 'today' : s.date === shift(manilaDate(), 1) ? 'tomorrow' : 'on ' + niceDate(s.date)) + ' at ' + timeText(s.time) + ' 💪 ' + line + left;
 }
 
-// ---------- Workout logging (coach and client) ----------
-function clockFor(id) { if (!clocks.has(id)) clocks.set(id, { started: 0, elapsed: 0, restEnd: 0 }); return clocks.get(id); }
-const duration = s => Math.floor(Math.max(0, s) / 60) + ':' + String(Math.max(0, s) % 60).padStart(2, '0');
+// ---------- Workout screen V0.9 (coach and client) ----------
+const LB = 0.45359237;
+const duration = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+const wkStates = new Map();
+function wk(id) { if (!wkStates.has(id)) wkStates.set(id, { tab: 'w', added: {}, exT: {}, rest: null }); return wkStates.get(id); }
 function openedWorkoutActive() { return route().name === 'workout'; }
-function updateClocks() {
-  const r = route(); if (r.name !== 'workout') return;
-  const c = clockFor(r.id), now = Date.now();
-  if ($('stopwatch')) $('stopwatch').textContent = duration(Math.floor((c.elapsed + (c.started ? now - c.started : 0)) / 1000));
-  if ($('restClock')) $('restClock').textContent = c.restEnd > now ? duration(Math.ceil((c.restEnd - now) / 1000)) : 'Ready';
+const WARM = {
+  mobility: [
+    { n: 'Cat-cow', p: '8 slow reps', a: 'all' }, { n: 'World’s greatest stretch', p: '4 per side', a: 'lower' }, { n: '90/90 hip switch', p: '6 per side', a: 'lower' },
+    { n: 'Ankle rocks', p: '10 per side', a: 'lower' }, { n: 'Leg swings', p: '10 per side', a: 'lower' }, { n: 'Thoracic open book', p: '6 per side', a: 'upper' },
+    { n: 'Wall slides', p: '10 reps', a: 'upper' }, { n: 'Arm circles', p: '10 each way', a: 'upper' }],
+  activation: [
+    { n: 'Glute bridge', p: '12 reps, 2-sec squeeze', a: 'lower' }, { n: 'Mini-band lateral walk', p: '10 steps per side', a: 'lower' }, { n: 'Bodyweight squat', p: '10 reps', a: 'lower' },
+    { n: 'Band pull-apart', p: '15 reps', a: 'upper' }, { n: 'Scap push-up', p: '10 reps', a: 'upper' }, { n: 'Dead bug', p: '6 per side', a: 'all' }, { n: 'Bird dog', p: '6 per side', a: 'all' }]
+};
+const STRETCH = { 'Hip flexors': 'Half-kneeling hip flexor stretch', Hamstrings: 'Supine hamstring stretch', Glutes: 'Figure-4 stretch', Quads: 'Side-lying quad stretch', Calves: 'Wall calf stretch',
+  Chest: 'Doorway chest stretch', Lats: 'Child’s pose with side reach', 'Upper back': 'Thread the needle', Shoulders: 'Cross-body shoulder stretch', Breathing: 'Box breathing' };
+const yt = n => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(n + ' exercise how to');
+function focusOf(day) {
+  const p = new Set(day.exercises.map(e => e.movementPattern));
+  const lower = ['Squat', 'Hinge', 'Single leg'].some(x => p.has(x)), upper = ['Push', 'Pull'].some(x => p.has(x));
+  return lower && upper ? 'full' : lower ? 'lower' : upper ? 'upper' : 'full';
 }
-setInterval(updateClocks, 500);
-function setRow(s, e, ei, setNo) {
-  const log = D.logs.find(l => l.sessionId === s.sessionId && l.exercise === e.exercise && number(l.setNo) === setNo) || {};
-  const ref = ei + '-' + setNo;
-  return '<div class="set' + (log.done ? ' done' : '') + '" data-set="' + ref + '"><label>Set ' + setNo + ' · kg<input data-log="weight_kg" inputmode="decimal" type="number" min="0" max="1000" step="any" value="' + esc(log.weightKg ?? e.targetWeight ?? '') + '" placeholder="BW"></label>' +
-    '<label>' + (e.timed ? 'Seconds' : 'Reps') + '<input data-log="reps" inputmode="numeric" type="number" min="0" max="600" value="' + esc(log.reps ?? e.targetReps ?? e.repMin) + '"></label>' +
-    '<label>RPE<input data-log="rpe" inputmode="decimal" type="number" min="1" max="10" step="0.5" value="' + esc(log.rpe ?? '') + '"></label>' +
-    '<label>RIR<input data-log="rir" inputmode="numeric" type="number" min="0" max="10" value="' + esc(log.rir ?? '') + '"></label>' +
-    '<label class="check"><input data-log="done" type="checkbox"' + (log.done ? ' checked' : '') + '>Done</label></div>';
+function warmupFor(day) {
+  if (Array.isArray(day.warmupList) && day.warmupList.length) return day.warmupList.map(n => [...WARM.mobility, ...WARM.activation].find(x => x.n === n) || { n, p: '' });
+  const f = focusOf(day), pick = (list, a, k) => list.filter(x => x.a === a || x.a === 'all').slice(0, k);
+  const mob = f === 'lower' ? [WARM.mobility[0], ...pick(WARM.mobility, 'lower', 4).filter(x => x !== WARM.mobility[0]).slice(0, 2)] :
+    f === 'upper' ? [WARM.mobility[0], WARM.mobility[5], WARM.mobility[6]] : [WARM.mobility[0], WARM.mobility[1], WARM.mobility[5]];
+  const act = f === 'lower' ? [WARM.activation[0], WARM.activation[1]] : f === 'upper' ? [WARM.activation[3], WARM.activation[4]] : [WARM.activation[0], WARM.activation[3]];
+  return [...mob, ...act];
+}
+function coolAreas(day) {
+  const f = focusOf(day);
+  return (f === 'lower' ? ['Hip flexors', 'Hamstrings', 'Glutes', 'Quads', 'Calves'] : f === 'upper' ? ['Chest', 'Lats', 'Upper back', 'Shoulders'] : ['Hip flexors', 'Hamstrings', 'Glutes', 'Chest', 'Lats']).concat('Breathing');
+}
+function planRef(s) {
+  const b = blocks(s.clientId).find(x => Number(x.blockNumber) === Number(s.blockNumber));
+  const di = definition(b)?.days?.findIndex(d => d.label === s.dayLabel);
+  return b && di >= 0 ? { b, di } : null;
+}
+const metaOf = s => s.meta || {};
+async function saveMeta(s, patch = null, start = null, finish = null) {
+  const r = await q(sb.rpc('cp_session_meta', { sid: s.sessionId, p_start: start, p_finish: finish, p_meta: patch }));
+  s.started_at = r.started_at; s.finished_at = r.finished_at; s.meta = r.meta;
+}
+function unitFor(s, ex) {
+  const m = metaOf(s).units || {}; if (m[ex]) return m[ex];
+  const last = D.logs.filter(l => l.clientId === s.clientId && l.exercise === ex && l.done).sort((a, b) => String(b.logged_at).localeCompare(String(a.logged_at)))[0];
+  return last?.unit || 'kg';
+}
+const toUnit = (kg, u) => kg == null || kg === '' ? '' : u === 'lb' ? Math.round(number(kg) / LB * 2) / 2 : number(kg);
+const logsOf = (s, ex) => D.logs.filter(l => l.sessionId === s.sessionId && l.exercise === ex);
+function setCount(s, e) { const w = wk(s.sessionId); return Math.max(e.sets || 0, ...logsOf(s, e.exercise).map(l => number(l.setNo)), (e.sets || 0) + (w.added[e.exercise] || 0)); }
+function progress(s, w) {
+  let done = 0, total = 0;
+  w.exercises.forEach(e => { const n = setCount(s, e); total += n; done += logsOf(s, e.exercise).filter(l => l.done).length; });
+  return { done, total };
+}
+function setRow(s, e, ei, setNo, unit) {
+  const log = logsOf(s, e.exercise).find(l => number(l.setNo) === setNo) || {};
+  const wv = log.id ? (log.unit === unit && log.weight_entered != null ? log.weight_entered : toUnit(log.weightKg, unit)) : toUnit(e.targetWeight, unit);
+  const reps = log.reps ?? e.targetReps ?? e.repMin;
+  const e1 = unit !== 'bw' && number(wv) > 0 && number(reps) > 0 && !e.timed ? round(number(wv) * (1 + number(reps) / 30)) : '—';
+  return '<div class="wk-row' + (log.done ? ' done' : '') + '" data-set="' + ei + '-' + setNo + '" data-done="' + (log.done ? 1 : 0) + '"><span class="n">' + setNo + '</span>' +
+    (unit === 'bw' ? '<span class="bw">BW</span>' : '<input data-log="w" aria-label="Weight set ' + setNo + '" inputmode="decimal" type="number" min="0" max="2000" step="any" value="' + esc(wv) + '" placeholder="0">') +
+    '<span class="reps"><input data-log="reps" aria-label="' + (e.timed ? 'Seconds' : 'Reps') + ' set ' + setNo + '" inputmode="numeric" type="number" min="0" max="600" value="' + esc(reps) + '">' +
+    '<select data-log="rpe" class="rpe' + (log.rpe ? ' on' : '') + '" aria-label="RPE set ' + setNo + '">' + options([['', 'RPE'], ...[5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10].map(v => [v, v])], log.rpe ?? '') + '</select></span>' +
+    '<span class="e1">' + e1 + '</span><button type="button" class="circ' + (log.done ? ' on' : '') + '" data-action="setDone" data-id="' + ei + '-' + setNo + '" aria-label="Set ' + setNo + ' done">✓</button></div>';
+}
+function wkHeader(s, w) {
+  const st = wk(s.sessionId), p = progress(s, w), coach = S.mode === 'coach', finished = !!s.finished_at || s.status === 'done';
+  return '<div class="wk-head"><button type="button" class="wk-back" data-action="wkBack" aria-label="Back">‹</button>' +
+    (s.started_at ? '<span class="wk-timer" id="wkTimer">0:00</span>' : button('▶ Start timer', 'startTimer', s.sessionId, 'wk-start')) +
+    (finished ? '<span class="tag">Finished</span>' : button('Finish', 'finishWorkout', s.sessionId, 'primary wk-finish')) + '</div>' +
+    (st.rest ? '<div class="wk-rest"><span>Rest <b id="wkRest">0:00</b></span>' + button('+15 s', 'restAdd', '') + button('Skip', 'restSkip', '') + '</div>' : '') +
+    '<div class="wk-title"><h1>' + esc(w.label + (w.focus ? ' · ' + w.focus : '')) + '</h1><p class="muted">' + (coach ? esc(client(s.clientId)?.name) + ' · ' : '') + esc(niceDate(s.date)) + ' · ' + p.done + ' of ' + p.total + ' sets completed</p></div>' +
+    '<p class="notice"><b>' + titleCase(w.dayType) + '</b> · ' + esc(w.reason) + (w.missing ? ' ' + button('Pre-workout check-in', 'checkIn', s.sessionId, 'primary') : '') + '</p>';
+}
+function wkTabs(s, w) {
+  const st = wk(s.sessionId), m = metaOf(s), warm = warmupFor(planFor(s) || w);
+  const warmDone = warm.length && warm.every(x => (m.warm || []).includes(x.n));
+  const tab = (key, label, sub, ok) => '<button type="button" class="wk-tab' + (String(st.tab) === String(key) ? ' on' : '') + '" data-action="wkTab" data-id="' + key + '"><b>' + esc(label) + '</b><small>' + esc(sub) + '</small>' + (ok ? '<i class="ok">✓</i>' : '') + '</button>';
+  return '<div class="wk-tabs">' + tab('w', 'Warm', 'up', warmDone) +
+    w.exercises.map((e, i) => { const n = setCount(s, e), d = logsOf(s, e.exercise).filter(l => l.done).length; return tab(i, String(i + 1), e.exercise.replace(/^(Dumbbell|Kettlebell|Barbell|Bench-supported|Half-kneeling|Supported|Standing) /i, '').slice(0, 10), n && d >= n); }).join('') +
+    tab('c', 'Cool', 'down', (m.cool || []).length > 0) + (S.mode === 'coach' && planRef(s) ? '<button type="button" class="wk-tab add" data-action="wkAdd" data-id="' + s.sessionId + '" aria-label="Add exercise">+</button>' : '') + '</div>';
+}
+function warmPanel(s, w) {
+  const day = planFor(s) || w, list = warmupFor(day), m = metaOf(s), coach = S.mode === 'coach';
+  return '<section class="card wk-card"><div class="row spread"><h2>Warm-up</h2><small class="muted">' + (m.warm || []).length + ' of ' + list.length + ' done</small></div>' +
+    '<p class="muted">Start with 3 minutes of easy movement (walk, march or bike), then:</p>' +
+    list.map((x, i) => { const on = (m.warm || []).includes(x.n), type = WARM.mobility.some(y => y.n === x.n) ? 'Mobility' : 'Activation';
+      return '<div class="wk-item' + (on ? ' done' : '') + '"><span><b>' + esc(x.n) + '</b><br><small>' + esc(type) + (x.p ? ' · ' + esc(x.p) : '') + ' · <a href="' + esc(yt(x.n)) + '" target="_blank" rel="noopener noreferrer">Demo ↗</a></small></span>' +
+        '<span class="row">' + (coach && planRef(s) ? button('⇄', 'warmSwitch', i, 'icon') : '') + '<button type="button" class="circ' + (on ? ' on' : '') + '" data-action="warmDone" data-id="' + esc(x.n) + '" aria-label="' + esc(x.n) + ' done">✓</button></span></div>'; }).join('') +
+    '<div class="row" style="margin-top:12px">' + button('All done → first exercise', 'warmAll', s.sessionId, 'primary') + '</div></section>';
+}
+function coolPanel(s, w) {
+  const day = planFor(s) || w, m = metaOf(s), mode = m.cooldownMode || day.cooldownMode || (serviceOf(s) === online ? 'exercises' : 'passive');
+  const areas = coolAreas(day), done = m.cool || [];
+  const items = areas.map(a => mode === 'passive'
+    ? { k: a, t: a === 'Breathing' ? 'Guided breathing' : 'Coach-assisted ' + a.toLowerCase() + ' stretch', p: a === 'Breathing' ? '1 min, slow nasal breathing' : '30–45 sec per side, mild tension only' }
+    : { k: a, t: STRETCH[a], p: a === 'Breathing' ? '1 min: in 4, hold 4, out 4, hold 4' : '30–45 sec per side', demo: true });
+  return '<section class="card wk-card"><div class="row spread"><h2>Cool-down</h2><div class="seg">' +
+    '<button type="button" class="' + (mode === 'passive' ? 'on' : '') + '" data-action="coolMode" data-id="passive">Passive (coach)</button><button type="button" class="' + (mode === 'exercises' ? 'on' : '') + '" data-action="coolMode" data-id="exercises">Exercises</button></div></div>' +
+    '<p class="muted">' + (mode === 'passive' ? 'Coach stretches the client. Keep it gentle, no bouncing, stop if anything pinches.' : 'Client does these stretches. Breathe slowly into each one.') + '</p>' +
+    items.map(x => { const on = done.includes(x.k); return '<div class="wk-item' + (on ? ' done' : '') + '"><span><b>' + esc(x.t) + '</b><br><small>' + esc(x.p) + (x.demo ? ' · <a href="' + esc(yt(x.t)) + '" target="_blank" rel="noopener noreferrer">Demo ↗</a>' : '') + '</small></span>' +
+      '<button type="button" class="circ' + (on ? ' on' : '') + '" data-action="coolDone" data-id="' + esc(x.k) + '" aria-label="' + esc(x.t) + ' done">✓</button></div>'; }).join('') +
+    '<div class="row" style="margin-top:12px">' + (s.finished_at || s.status === 'done' ? '' : button('Finish workout', 'finishWorkout', s.sessionId, 'primary')) + '</div></section>';
+}
+function exPanel(s, w, i) {
+  const e = w.exercises[i]; if (!e) return '';
+  const unit = unitFor(s, e.exercise), st = wk(s.sessionId), t = st.exT[e.exercise], coach = S.mode === 'coach', lib = libInfo(e), m = metaOf(s);
+  const url = safeURL(e.videoURL) || safeURL(lib.videoURL), n = setCount(s, e);
+  const step = Math.max(1, Math.min(2.5, number(S.ws?.load_step, 2.5)));
+  if (e.skip) return '<section class="card wk-card"><h2>' + esc(e.exercise) + '</h2><p class="notice">Held for coach review today because of the reported pain.</p></section>';
+  return '<section class="card wk-card"><div class="wk-exhead"><div><h2>' + esc((e.group ? e.group + ' · ' : '') + e.exercise) + '</h2><p class="muted">' + esc([e.movementPattern, lib.target_muscles, e.equipment || 'Bodyweight'].filter(Boolean).join(' · ')) + '</p></div>' +
+    '<div class="row">' + (url ? '<a class="wk-play" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer" aria-label="Demo video">▶</a>' : '') + (coach && planRef(s) ? button('⋯', 'wkMenu', i, 'icon') : '') + '</div></div>' +
+    '<div class="row pills"><span class="pill">' + (e.repMin === e.repMax ? e.repMin : e.repMin + '–' + e.repMax) + (e.timed ? ' sec' : ' reps') + '</span>' +
+    (e.loaded ? '<span class="pill">+' + step + ' kg increment</span>' : '') + '<span class="pill">' + duration(number(e.rest)) + ' rest</span><span class="pill">' + esc(loadText(e)) + '</span></div>' +
+    (e.methodNote || e.method ? '<p class="muted"><small>' + esc(e.method || '') + '</small></p>' : '') +
+    '<div class="row spread" style="margin:10px 0"><div class="seg" role="group" aria-label="Weight unit">' + ['kg', 'lb', 'bw'].map(u => '<button type="button" class="' + (unit === u ? 'on' : '') + '" data-action="unit" data-id="' + i + '|' + u + '">' + (u === 'lb' ? 'lbs' : u === 'bw' ? 'BW' : 'kg') + '</button>').join('') + '</div>' +
+    '<button type="button" class="wk-sw' + (t?.start ? ' on' : '') + '" data-action="exTimer" data-id="' + i + '" aria-label="Exercise stopwatch">⏱ <span data-ext="' + esc(e.exercise) + '">' + duration(((t?.elapsed || 0) + (t?.start ? Date.now() - t.start : 0)) / 1000) + '</span></button></div>' +
+    '<div class="wk-table"><span class="hd">Set</span><span class="hd">' + (unit === 'bw' ? 'Load' : unit === 'lb' ? 'Lbs' : 'Kg') + '</span><span class="hd">' + (e.timed ? 'Sec' : 'Reps') + ' · RPE</span><span class="hd">e1RM</span><span class="hd">Done</span></div>' +
+    Array.from({ length: n }, (_, j) => setRow(s, e, i, j + 1, unit)).join('') +
+    '<div class="row" style="justify-content:center;margin:8px 0">' + button('+ Add set', 'addSet', i, 'linkbtn') + '</div>' +
+    '<label>Exercise notes (optional)<textarea data-exnote="' + esc(e.exercise) + '" maxlength="500" placeholder="e.g. felt strong today, could add a set">' + esc((m.notes || {})[e.exercise] || '') + '</textarea></label>' +
+    ((e.instructions || lib.instructions) ? '<details><summary>How to do it</summary><p>' + esc(e.instructions || lib.instructions) + '</p><p><small>' + esc(e.tempo) + ' · Easier: ' + esc(e.regression) + ' · Harder: ' + esc(e.progression) + '</small></p></details>' : '') +
+    '<div class="row spread" style="margin-top:12px">' + button('‹ ' + (i ? w.exercises[i - 1].exercise : 'Warm-up'), 'wkTab', i ? i - 1 : 'w') + button((i < w.exercises.length - 1 ? w.exercises[i + 1].exercise : 'Cool-down') + ' ›', 'wkTab', i < w.exercises.length - 1 ? i + 1 : 'c', 'primary') + '</div></section>';
 }
 function workoutView(id) {
   const s = session(id); if (!s) return empty('Session not found.');
-  const w = workout(s), c = client(s.clientId), clock = clockFor(id), coach = S.mode === 'coach';
-  if (!w) return head('Workout', niceDate(s.date)) + empty(coach ? 'No approved program covers this session. Generate and approve a block, then edit the session to attach it.' : 'Your coach hasn’t published this workout yet.');
-  return head((coach ? c.name + ' · ' : '') + w.label, niceDate(s.date) + ' · ' + timeText(s.time) + ' · ' + serviceOf(s), '<div class="row">' + button('Pre-workout check-in', 'checkIn', id) + (coach && s.status === 'booked' ? button(serviceOf(s) === online ? 'Mark completed' : 'Check in · use 1 credit', 'done', id, 'primary') : '') +
-      (!coach && s.status === 'booked' && serviceOf(s) === online ? button('Finish workout', 'finishWorkout', id, 'primary') : '') +
-      (!coach && !s.client_confirmed_at && s.status === 'booked' && serviceOf(s) !== online ? button('Confirm I attended', 'confirmAttend', id, 'primary') : '') + '</div>') +
-    '<div class="notice"><strong>' + titleCase(w.dayType) + '</strong> · ' + esc(w.reason) + (w.missing ? ' · No check-in yet' : '') + '</div>' +
-    '<section class="card"><div class="row spread"><div class="row">' + button(clock.started ? 'Pause' : 'Start timer', 'stopwatch', id) + '<span class="clock" id="stopwatch">0:00</span>' + button('Reset', 'resetClock', id) + '</div><div>Rest <span class="clock" id="restClock">Ready</span></div></div></section>' +
-    '<section class="card"><h2>Warm-up</h2><p>' + esc(w.warmup) + '</p>' + (w.methodNote ? '<p class="muted">' + esc(w.methodNote) + '</p>' : '') + '</section>' +
-    w.exercises.map((e, i) => '<article class="card"><h2>' + esc((e.group ? e.group + ' · ' : '') + e.exercise) + '</h2><p><b>' + esc(prescription(e)) + '</b>' + demo(e) + '</p><p class="muted">' + esc(e.tempo) + ' · ' + esc(e.rest) + ' sec rest</p>' +
-      ((e.instructions || libInfo(e).instructions) ? '<details><summary>How to do it</summary><p>' + esc(e.instructions || libInfo(e).instructions) + '</p><p><small>Easier: ' + esc(e.regression) + ' · Harder: ' + esc(e.progression) + '</small></p></details>' : '') +
-      Array.from({ length: e.sets }, (_, j) => setRow(s, e, i, j + 1)).join('') + '</article>').join('') +
-    '<section class="card"><h2>Cool-down</h2><p>' + esc(w.cooldown) + '</p></section>';
+  const w = workout(s), coach = S.mode === 'coach';
+  if (!w) return head('Workout', niceDate(s.date)) + empty(coach ? 'No program covers this session. Generate a block, then edit the session to attach it.' : 'Your coach hasn’t published this workout yet.');
+  const st = wk(id);
+  if (st.tab !== 'w' && st.tab !== 'c' && !w.exercises[st.tab]) st.tab = 'w';
+  return '<div class="wk">' + wkHeader(s, w) + wkTabs(s, w) + (st.tab === 'w' ? warmPanel(s, w) : st.tab === 'c' ? coolPanel(s, w) : exPanel(s, w, Number(st.tab))) + '</div>';
 }
-async function recordSet(row) {
+function updateClocks() {
+  const r = route(); if (r.name !== 'workout') return;
+  const s = session(r.id); if (!s) return; const st = wk(r.id), now = Date.now();
+  if ($('wkTimer') && s.started_at) $('wkTimer').textContent = duration(((s.finished_at ? Date.parse(s.finished_at) : now) - Date.parse(s.started_at)) / 1000);
+  if (st.rest) {
+    const left = Math.ceil((st.rest.end - now) / 1000);
+    if ($('wkRest')) $('wkRest').textContent = duration(Math.max(0, left));
+    if (left <= 0 && !st.rest.buzzed) { st.rest.buzzed = true; try { navigator.vibrate?.([200, 100, 200]); } catch { /* not supported */ } notify('Rest done. Next set!'); setTimeout(() => { if (st.rest?.buzzed) { st.rest = null; if (!busy()) render(); } }, 3000); }
+  }
+  document.querySelectorAll('[data-ext]').forEach(el => { const t = st.exT[el.dataset.ext]; if (t) el.textContent = duration(((t.elapsed || 0) + (t.start ? now - t.start : 0)) / 1000); });
+}
+setInterval(updateClocks, 500);
+async function recordSet(row, done) {
   const s = session(route().id), w = workout(s), [ei, setNo] = row.dataset.set.split('-').map(Number), e = w?.exercises[ei];
   if (!e) return;
-  const v = {};
-  for (const input of row.querySelectorAll('input[data-log]:not([type=checkbox])')) { if (!input.checkValidity()) throw new Error('Check the weight, reps, RPE or RIR for this set.'); v[input.dataset.log] = input.value === '' ? null : number(input.value); }
-  const done = row.querySelector('[data-log=done]').checked;
-  if (done && v.reps === null) throw new Error('Enter reps or seconds first.');
+  const unit = unitFor(s, e.exercise), wIn = row.querySelector('[data-log=w]'), rIn = row.querySelector('[data-log=reps]'), pIn = row.querySelector('[data-log=rpe]');
+  if ((wIn && !wIn.checkValidity()) || !rIn.checkValidity()) throw new Error('Check the weight and reps for this set.');
+  const entered = unit === 'bw' ? null : (wIn.value === '' ? null : number(wIn.value)), reps = rIn.value === '' ? null : number(rIn.value), rpe = pIn.value === '' ? null : number(pIn.value);
+  if (done && reps === null) throw new Error('Enter reps or seconds first.');
+  const kg = unit === 'bw' ? 0 : entered == null ? null : unit === 'lb' ? round(entered * LB) : entered;
   const prior = D.logs.filter(l => l.done && l.clientId === s.clientId && l.exercise === e.exercise && !(l.sessionId === s.sessionId && number(l.setNo) === setNo));
-  const rec = { workspace_id: s.workspace_id, client_id: s.clientId, session_id: s.sessionId, exercise: e.exercise, set_no: setNo, ...v, done, logged_by: S.user.id, logged_at: new Date().toISOString() };
+  const rec = { workspace_id: s.workspace_id, client_id: s.clientId, session_id: s.sessionId, exercise: e.exercise, set_no: setNo, weight_kg: kg, weight_entered: entered, unit, reps, rpe,
+    rir: rpe ? Math.max(0, Math.round(10 - rpe)) : null, done, logged_by: S.user.id, logged_at: new Date().toISOString() };
   let saved;
   try { saved = await q(sb.from('coachpilot_workout_logs').upsert(rec, { onConflict: 'session_id,exercise,set_no' }).select().single()); }
   catch (err) {
@@ -848,13 +963,36 @@ async function recordSet(row) {
   }
   const m = mapLog(saved), k = D.logs.findIndex(l => l.sessionId === m.sessionId && l.exercise === m.exercise && number(l.setNo) === setNo);
   if (k >= 0) D.logs[k] = m; else D.logs.push(m);
-  row.classList.toggle('done', done);
   if (done) {
-    clockFor(s.sessionId).restEnd = Date.now() + number(e.rest) * 1000;
-    if (!e.timed && number(v.weight_kg) > 0 && prior.length && (number(v.weight_kg) > Math.max(...prior.map(l => number(l.weightKg))) || oneRM({ weightKg: v.weight_kg, reps: v.reps }) > Math.max(...prior.map(oneRM))))
-      notify('🏆 New personal record on ' + e.exercise + '!'); else notify('Set saved.');
+    if (!s.started_at) saveMeta(s, null, new Date().toISOString()).catch(() => {});
+    wk(s.sessionId).rest = { end: Date.now() + number(e.rest, 60) * 1000 };
+    if (!e.timed && number(kg) > 0 && prior.length && (number(kg) > Math.max(...prior.map(l => number(l.weightKg))) || oneRM({ weightKg: kg, reps }) > Math.max(...prior.map(oneRM))))
+      notify('🏆 New personal record on ' + e.exercise + '!');
   }
 }
+function finishDialog(id) {
+  const s = session(id), w = workout(s), p = progress(s, w), coach = S.mode === 'coach';
+  const logs = D.logs.filter(l => l.sessionId === id && l.done), vol = Math.round(logs.reduce((t, l) => t + number(l.weightKg) * number(l.reps), 0));
+  const mins = s.started_at ? Math.round((Date.now() - Date.parse(s.started_at)) / 60000) : null;
+  const charge = coach && s.status === 'booked' && serviceOf(s) !== online;
+  modal('Finish workout?', '<div class="stats"><div class="card stat"><small>Time</small><b>' + (mins != null ? mins + ' min' : '—') + '</b></div><div class="card stat"><small>Sets</small><b>' + p.done + '/' + p.total + '</b></div><div class="card stat"><small>Volume</small><b>' + vol + ' kg</b></div></div>' +
+    (p.done < p.total ? '<p class="notice">' + (p.total - p.done) + ' sets not ticked. They stay unlogged.</p>' : '') + (charge ? '<p>This checks in the session and uses <b>1 ' + esc(serviceOf(s)) + ' credit</b> (' + credits(s.clientId, serviceOf(s)) + ' left now).</p>' : ''), async () => {
+    if (coach) { if (s.status === 'booked') await q(sb.from('coachpilot_sessions').update({ status: 'done' }).eq('id', id)); }
+    else if (serviceOf(s) === online) await q(sb.rpc('cp_client_finish_workout', { sid: id }));
+    else await q(sb.rpc('cp_client_confirm', { sid: id }));
+    await saveMeta(s, null, s.started_at ? null : new Date().toISOString(), new Date().toISOString());
+    await loadAll(); notify('Great work! Workout saved. 💪'); go(coach ? 'today' : 'workouts');
+  }, 'Finish workout');
+}
+function wkMenu(s, i) {
+  const ref = planRef(s); if (!ref) return;
+  const r = ref.b.id + ':' + ref.di + ':' + i, e = workout(s).exercises[i];
+  const d = modal(e.exercise, '<p class="muted">Changes here also update the program for next sessions.</p><div class="wk-menu">' +
+    button('⇄ Switch exercise', 'swap', r) + button('✎ Change sets, reps or load', 'editExercise', r) + (i ? button('↑ Move earlier', 'moveUp', r) : '') +
+    (i < workout(s).exercises.length - 1 ? button('↓ Move later', 'moveDown', r) : '') + button('🗑 Delete exercise', 'deleteExercise', r, 'danger') + '</div>', null);
+  d.querySelectorAll('button[data-action]').forEach(b => b.addEventListener('click', () => { if (d.open && !['swap', 'editExercise', 'deleteExercise'].includes(b.dataset.action)) d.close(); }));
+}
+
 const QKEY = 'cp-pending-logs';
 function pendingLogs() { try { return JSON.parse(safeStorage.getItem(QKEY) || '[]'); } catch { return []; } }
 function queueLog(rec) { const list = pendingLogs().filter(r => !(r.session_id === rec.session_id && r.exercise === rec.exercise && r.set_no === rec.set_no)); list.push(rec); safeStorage.setItem(QKEY, JSON.stringify(list)); }
@@ -868,8 +1006,9 @@ function checkInDialog(id) {
   modal('Pre-workout check-in', '<p class="muted">1 = low, 5 = high.</p><div class="fields">' + ['sleep', 'energy', 'soreness', 'stress'].map(k => select(titleCase(k) + ' (1–5)', k, [1, 2, 3, 4, 5], old[k] || 3)).join('') + '</div>' +
     area('Any pain or discomfort? (shared with coach only)', 'painNote', old.painNote), async f => {
     const v = Object.fromEntries(f);
+    if (!s.started_at) await saveMeta(s, null, new Date().toISOString()).catch(() => {});
     await q(sb.from('coachpilot_check_ins').insert({ workspace_id: s.workspace_id, client_id: s.clientId, session_id: id, sleep: number(v.sleep), energy: number(v.energy), soreness: number(v.soreness), stress: number(v.stress), pain_note: textValue(v.painNote, 1000) || null }));
-    await loadAll(); notify('Check-in saved. The workout adjusts to it.');
+    await loadAll(); notify('Check-in saved. Workout timer started.');
   });
 }
 
@@ -1331,7 +1470,7 @@ const actions = {
   water: id => addWater(id, 250), water500: id => addWater(id, 500), deleteFood: async id => { await q(sb.from('coachpilot_nutrition_logs').delete().eq('id', id)); await loadAll(); },
   goChat: id => go('chat/' + id), goChatSelf: () => go('chat'), goCheckins: id => go('checkins/' + id), goNutrition: id => go('nutrition/' + id),
   startWorkout: async ref => { const [blk, day] = ref.split('|'); const sid = await q(sb.rpc('cp_client_start_workout', { p_block: Number(blk), p_day: day, p_date: manilaDate() })); await loadAll(); go('workout/' + sid); },
-  finishWorkout: async id => { await q(sb.rpc('cp_client_finish_workout', { sid: id })); await loadAll(); notify('Great work! Workout saved. 💪'); go('workouts'); }, addCredits: id => creditsDialog(id, 1), removeCredits: id => creditsDialog(id, -1), invite: id => inviteClient(id),
+  finishWorkout: id => finishDialog(id), addCredits: id => creditsDialog(id, 1), removeCredits: id => creditsDialog(id, -1), invite: id => inviteClient(id),
   revoke: async id => { if (!await confirmBox('Revoke ' + client(id).name + '’s access? They will no longer see their program or sessions. Their records stay with you.', 'Revoke', true)) return; await q(sb.rpc('cp_revoke_client', { cid: id })); await loadAll(); notify('Access revoked.'); },
   bookFor: id => editSession('', id), openSession: id => go('workout/' + id), openWorkout: id => go('workout/' + id),
   generate, editExercise, swap: ref => swapExercise(ref), addExercise: ref => swapExercise(ref, true), moveUp: r => changeOrder(r, 'moveUp'), moveDown: r => changeOrder(r, 'moveDown'), deleteExercise: r => changeOrder(r, 'deleteExercise'),
@@ -1343,14 +1482,37 @@ const actions = {
     if (s.creditCharged) await q(sb.from('coachpilot_sessions').update({ status: 'cancelled' }).eq('id', id)); await q(sb.from('coachpilot_sessions').delete().eq('id', id)); $('dialog').close(); await loadAll(); notify('Session deleted.'); },
   done: id => attendance(id, 'done'), noShow: id => attendance(id, 'no-show'), cancel: id => attendance(id, 'cancelled'), sessionMessage: id => copy(sessionMessage(session(id))),
   checkIn: checkInDialog, confirmAttend: async id => { await q(sb.rpc('cp_client_confirm', { sid: id })); await loadAll(); notify('Thanks! Your coach can see you attended.'); },
-  stopwatch: id => { const c = clockFor(id); if (c.started) { c.elapsed += Date.now() - c.started; c.started = 0; } else c.started = Date.now(); },
-  resetClock: id => { const c = clockFor(id); c.started = 0; c.elapsed = 0; c.restEnd = 0; },
+  wkTab: id => { wk(route().id).tab = (id === 'w' || id === 'c') ? id : Number(id); window.scrollTo({ top: 0, behavior: 'smooth' }); },
+  wkBack: () => { if (history.length > 1) history.back(); else go(S.mode === 'client' ? 'workouts' : 'today'); },
+  startTimer: async id => { await saveMeta(session(id), null, new Date().toISOString()); },
+  setDone: async ref => { const row = document.querySelector('[data-set="' + ref + '"]'); if (!row) return; await recordSet(row, row.dataset.done !== '1'); },
+  addSet: i => { const s = session(route().id), e = workout(s).exercises[Number(i)], st = wk(s.sessionId); st.added[e.exercise] = (st.added[e.exercise] || 0) + 1; },
+  unit: async ref => { const [i, u] = ref.split('|'), s = session(route().id), e = workout(s).exercises[Number(i)]; await saveMeta(s, { units: { ...(metaOf(s).units || {}), [e.exercise]: u } }); },
+  exTimer: i => { const s = session(route().id), e = workout(s).exercises[Number(i)], st = wk(s.sessionId), t = st.exT[e.exercise] || (st.exT[e.exercise] = { start: 0, elapsed: 0 });
+    if (t.start) { t.elapsed += Date.now() - t.start; t.start = 0; } else t.start = Date.now(); },
+  restAdd: () => { const st = wk(route().id); if (st.rest) { st.rest.end += 15000; st.rest.buzzed = false; } }, restSkip: () => { wk(route().id).rest = null; },
+  warmDone: async name => { const s = session(route().id), cur = metaOf(s).warm || []; await saveMeta(s, { warm: cur.includes(name) ? cur.filter(x => x !== name) : [...cur, name] }, cur.length ? null : new Date().toISOString()); },
+  warmAll: async id => { const s = session(id); await saveMeta(s, { warm: warmupFor(planFor(s) || workout(s)).map(x => x.n) }, new Date().toISOString()); wk(id).tab = 0; },
+  warmSwitch: async i => {
+    const s = session(route().id), ref = planRef(s); if (!ref) return; i = Number(i);
+    const plan = structuredClone(definition(ref.b)), day = plan.days[ref.di], list = warmupFor(day).map(x => x.n);
+    const cat = WARM.mobility.some(x => x.n === list[i]) ? WARM.mobility : WARM.activation;
+    const opts = cat.filter(x => !list.includes(x.n)); if (!opts.length) return;
+    const cur = cat.findIndex(x => x.n === list[i]); list[i] = (cat.slice(cur + 1).find(x => !list.includes(x.n)) || opts[0]).n;
+    day.warmupList = list; await savePlan(ref.b, plan); notify('Warm-up updated for this program.');
+  },
+  coolMode: async mode => { const s = session(route().id); await saveMeta(s, { cooldownMode: mode });
+    const ref = planRef(s); if (S.mode === 'coach' && ref) { const plan = structuredClone(definition(ref.b)); plan.days[ref.di].cooldownMode = mode; await savePlan(ref.b, plan); } },
+  coolDone: async k => { const s = session(route().id), cur = metaOf(s).cool || []; await saveMeta(s, { cool: cur.includes(k) ? cur.filter(x => x !== k) : [...cur, k] }); },
+  wkMenu: i => wkMenu(session(route().id), Number(i)),
+  wkAdd: id => { const ref = planRef(session(id)); if (ref) swapExercise(ref.b.id + ':' + ref.di, true); },
+  toggleTheme: () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'),
   editLibrary: id => editLibrary(id), habitCell, editHabits, habitWeek: n => { habitWeek = shift(habitWeek, Number(n)); },
   habitDone: async hid => { await habitCell(hid + '|' + manilaDate()); const cur = D.habitLogs.find(l => l.habit_id === hid && l.log_date === manilaDate()); if (cur?.status === 2) await habitCell(hid + '|' + manilaDate()); },
   backup, loadAudit: async () => { const rows = await q(sb.from('coachpilot_audit_logs').select('*').eq('workspace_id', S.ws.id).order('at', { ascending: false }).limit(25));
     $('audit').innerHTML = rows.map(r => '<p class="line"><small>' + esc(new Date(r.at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })) + ' · ' + esc(r.action) + ' · ' + esc(r.table_name.replace('coachpilot_', '')) + (r.actor === S.user.id ? ' · you' : '') + '</small></p>').join('') || '<p class="muted">No activity yet.</p>'; }
 };
-const noRedraw = new Set(['quickLift', 'pasteLifts', 'noop', 'addMetric', 'addPhoto', 'weeklyForm', 'reviewCheckin', 'targetsDialog', 'mealDialog', 'startWorkout', 'finishWorkout', 'goChat', 'goChatSelf', 'goCheckins', 'goNutrition', 'setClientPassword', 'skipPassword', 'retry', 'sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
+const noRedraw = new Set(['finishWorkout', 'wkMenu', 'wkAdd', 'toggleTheme', 'quickLift', 'pasteLifts', 'noop', 'addMetric', 'addPhoto', 'weeklyForm', 'reviewCheckin', 'targetsDialog', 'mealDialog', 'startWorkout', 'finishWorkout', 'goChat', 'goChatSelf', 'goCheckins', 'goNutrition', 'setClientPassword', 'skipPassword', 'retry', 'sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
 document.addEventListener('click', async e => {
   const auth = e.target.closest('[data-auth]'); if (auth) { authView(auth.dataset.auth); return; }
   const nav = e.target.closest('[data-go]'); if (nav) { go(nav.dataset.go); return; }
@@ -1373,8 +1535,10 @@ document.addEventListener('change', async e => {
     if (ch === 'filterDate') { sessionFilter.date = t.value; render(); }
     if (ch === 'libPattern') { libraryFilter.p = t.value; render(); }
     const row = t.closest('[data-set]');
-    if (row && t.dataset.log && (t.dataset.log === 'done' || row.querySelector('[data-log=done]').checked)) await recordSet(row);
-  } catch (err) { if (t.dataset.log === 'done') t.checked = !t.checked; notify(friendly(err), true); }
+    if (row && t.dataset.log && row.dataset.done === '1') { await recordSet(row, true); notify('Set updated.'); }
+    if (row && t.dataset.log === 'rpe') t.classList.toggle('on', !!t.value);
+    if (t.dataset.exnote !== undefined) { const s = session(route().id); await saveMeta(s, { notes: { ...(metaOf(s).notes || {}), [t.dataset.exnote]: textValue(t.value, 500) } }); notify('Note saved.'); }
+  } catch (err) { notify(friendly(err), true); }
 });
 document.addEventListener('input', e => {
   const t = e.target;
@@ -1429,6 +1593,8 @@ async function checkForUpdate() {
 }
 if (!linkTokens) checkForUpdate();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !linkTokens) checkForUpdate(); });
+function setTheme(t) { document.documentElement.dataset.theme = t; safeStorage.setItem('cp-theme', t); const b = $('themeBtn'); if (b) b.textContent = t === 'dark' ? '☀︎' : '☾'; }
+setTheme(safeStorage.getItem('cp-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 checkVersion();
 if (linkError) { history.replaceState(null, '', location.pathname); setTimeout(() => notify(linkError.replace(/\+/g, ' ') + '. Ask your coach for a new link.', true), 300); }
 boot();
