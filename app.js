@@ -7,10 +7,20 @@
 const hashParams = new URLSearchParams(location.hash.slice(1));
 const linkType = hashParams.get('type') || new URLSearchParams(location.search).get('type') || '';
 const linkError = hashParams.get('error_description') || new URLSearchParams(location.search).get('error_description') || '';
+// Tokens from an invite / reset link, kept so the password can still be saved if the in-app browser drops storage.
+const linkTokens = hashParams.get('access_token') && hashParams.get('refresh_token') ? { access_token: hashParams.get('access_token'), refresh_token: hashParams.get('refresh_token') } : null;
 const C = window.COACHPILOT_CONFIG;
+// Storage that survives in-app browsers (Messenger, Instagram) that block or drop localStorage.
+const memory = new Map();
+const safeStorage = {
+  getItem: k => { try { const v = window.localStorage.getItem(k); if (v !== null) return v; } catch { /* blocked */ } return memory.has(k) ? memory.get(k) : null; },
+  setItem: (k, v) => { memory.set(k, v); try { window.localStorage.setItem(k, v); } catch { /* blocked */ } },
+  removeItem: k => { memory.delete(k); try { window.localStorage.removeItem(k); } catch { /* blocked */ } }
+};
 const sb = window.supabase.createClient(C.supabaseUrl, C.supabaseKey, {
-  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit' }
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit', storage: safeStorage }
 });
+const inAppBrowser = /FBAN|FBAV|FB_IAB|Messenger|Instagram|Line\/|MicroMessenger/i.test(navigator.userAgent);
 
 // ---------- Utilities ----------
 const $ = id => document.getElementById(id);
@@ -392,9 +402,11 @@ function authView(mode = 'signin') {
       field('Email', 'email', '', 'email', 'required autocomplete="email"') + field('Password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"') + '<button class="primary" style="width:100%">Create coach account</button></form>',
     forgot: '<form id="authForm" data-mode="forgot" class="card"><p>Enter your email. We will send a link to set a new password.</p>' + field('Email', 'email', '', 'email', 'required autocomplete="email"') + '<button class="primary" style="width:100%">Send reset link</button><p style="margin-top:10px"><button type="button" data-auth="signin">Back to sign in</button></p></form>',
     setpw: '<form id="authForm" data-mode="setpw" class="card"><p>' + (linkType === 'invite' ? 'Welcome! Create a password so you can sign in on any device.' : 'Set your new password.') + '</p>' +
-      field('New password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"') + field('Repeat password', 'password2', '', 'password', 'required minlength="8" autocomplete="new-password"') + '<button class="primary" style="width:100%">Save password</button></form>'
+      field('New password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"') + field('Repeat password', 'password2', '', 'password', 'required minlength="8" autocomplete="new-password"') + '<button class="primary" style="width:100%">Save password</button>' +
+      (linkType === 'magiclink' ? '<p style="margin-top:10px"><button type="button" data-action="skipPassword" style="width:100%">Skip for now</button></p>' : '') + '</form>'
   };
-  $('app').innerHTML = '<div class="auth"><div class="hero"><h1>CoachPilot</h1><p>Your coach, your plan, your progress. In one place.</p></div>' + (mode === 'setpw' ? '' : tabs) + forms[mode] + '<p class="muted" style="text-align:center"><small>Private beta · V' + esc(C.appVersion) + '</small></p></div>';
+  const iab = inAppBrowser ? '<p class="notice"><b>Tip:</b> you opened this inside Messenger/Facebook. For easy sign-in later, tap <b>•••</b> → <b>Open in browser</b> (Safari or Chrome), then add it to your Home Screen.</p>' : '';
+  $('app').innerHTML = iab + '<div class="auth"><div class="hero"><h1>CoachPilot</h1><p>Your coach, your plan, your progress. In one place.</p></div>' + (mode === 'setpw' ? '' : tabs) + forms[mode] + '<p class="muted" style="text-align:center"><small>Private beta · V' + esc(C.appVersion) + '</small></p></div>';
 }
 document.addEventListener('submit', async e => {
   const f = e.target; if (f.id !== 'authForm') return;
@@ -411,6 +423,9 @@ document.addEventListener('submit', async e => {
       notify('If that email has an account, a reset link is on its way.'); authView('signin');
     } else if (f.dataset.mode === 'setpw') {
       if (v.password !== v.password2) throw new Error('The passwords do not match.');
+      let { data: cur } = await sb.auth.getSession();
+      if (!cur.session && linkTokens) { await q(sb.auth.setSession(linkTokens)); cur = (await sb.auth.getSession()).data; }
+      if (!cur.session) throw new Error('This link has expired. Ask your coach for a new access link, then open it in Safari or Chrome.');
       await q(sb.auth.updateUser({ password: v.password }));
       history.replaceState(null, '', location.pathname); notify('Password saved.'); await boot();
     }
@@ -425,7 +440,7 @@ async function bootOnce() {
   const { data } = await sb.auth.getSession();
   S.session = data.session; S.user = data.session?.user || null;
   if (!S.user) { S.mode = 'signed-out'; authView(linkType === 'recovery' ? 'forgot' : 'signin'); return; }
-  if (['invite', 'recovery'].includes(linkType) && !S.passwordSet) { S.passwordSet = true; authView('setpw'); return; }
+  if (['invite', 'recovery', 'magiclink'].includes(linkType) && !S.passwordSet) { S.passwordSet = true; authView('setpw'); return; }
   $('app').innerHTML = '<div class="loading"><span class="spin"></span>Loading your workspace…</div>';
   try {
     const memberships = await q(sb.from('coachpilot_memberships').select('workspace_id, role').eq('user_id', S.user.id));
@@ -584,7 +599,7 @@ async function inviteClient(id) {
     throw new Error(msg || 'Could not create the invite link.');
   }
   await loadAll();
-  const text = 'Hi ' + c.name.split(' ')[0] + '! Welcome to ' + (S.ws.name || 'CoachPilot') + '. Open this private link to set your password and see your program, sessions and progress:\n' + data.link + '\nThe link works once. – Coach';
+  const text = 'Hi ' + c.name.split(' ')[0] + '! Welcome to ' + (S.ws.name || 'CoachPilot') + '. Open this private link (best in Safari or Chrome) to set your password and see your program, sessions and progress:\n' + data.link + '\nThe link works once. – Coach';
   modal('Invite link ready', '<p>Send this message to ' + esc(c.name) + ' by Messenger, Viber, SMS or email. Don’t post it publicly: anyone with the link can open this client’s account until it is used.</p><label>Message<textarea readonly style="min-height:170px">' + esc(text) + '</textarea></label><div class="row">' + button('Copy message', 'copyText', '', 'primary') + '</div>', null);
   $('dialog').querySelector('[data-action=copyText]').onclick = () => copy(text);
 }
@@ -919,7 +934,7 @@ function accountView() {
 
 // ---------- Event wiring ----------
 const actions = {
-  retry: () => boot(), sync: () => refresh(false), signOut: async () => { await sb.auth.signOut(); },
+  retry: () => boot(), skipPassword: () => { history.replaceState(null, '', location.pathname); return boot(); }, sync: () => refresh(false), signOut: async () => { await sb.auth.signOut(); },
   changePassword: () => modal('Change password', field('New password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"'), async f => { await q(sb.auth.updateUser({ password: f.get('password') })); notify('Password changed.'); }),
   goClient: id => go('client/' + id), gotoProgram: id => go('program/' + id), gotoHabits: id => go('habits/' + id), goProgram: () => go('myprogram'),
   editClient: id => editClient(id), addCredits: id => creditsDialog(id, 1), removeCredits: id => creditsDialog(id, -1), invite: id => inviteClient(id),
@@ -941,7 +956,7 @@ const actions = {
   backup, loadAudit: async () => { const rows = await q(sb.from('coachpilot_audit_logs').select('*').eq('workspace_id', S.ws.id).order('at', { ascending: false }).limit(25));
     $('audit').innerHTML = rows.map(r => '<p class="line"><small>' + esc(new Date(r.at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })) + ' · ' + esc(r.action) + ' · ' + esc(r.table_name.replace('coachpilot_', '')) + (r.actor === S.user.id ? ' · you' : '') + '</small></p>').join('') || '<p class="muted">No activity yet.</p>'; }
 };
-const noRedraw = new Set(['sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
+const noRedraw = new Set(['skipPassword', 'retry', 'sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
 document.addEventListener('click', async e => {
   const auth = e.target.closest('[data-auth]'); if (auth) { authView(auth.dataset.auth); return; }
   const nav = e.target.closest('[data-go]'); if (nav) { go(nav.dataset.go); return; }
