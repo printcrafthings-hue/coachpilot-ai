@@ -57,3 +57,10 @@ Run against an in-memory stand-in for Supabase, because this build environment c
 - Supabase’s built-in email sender only delivers to the project team’s own addresses and is rate-limited (a few per hour). Coach sign-up and password-reset emails work for the owner; for other coaches set up custom SMTP (e.g. Resend, free tier) in Auth settings. Client access uses copy-and-send invite links, so it doesn't depend on email.
 - No automatic backups on the free plan; use the JSON backup.
 - Invoices, payments, nutrition and AI food photos are Phase 2.
+
+## V0.10 · AI Coach (Dec 11, 2026)
+- Coach-only AI assistant (workout adjustments + meal photo/text calorie estimates). Each workspace connects its own Claude, OpenAI or Gemini key.
+- Key stored encrypted in Supabase Vault via `cp_set_ai_key` (workspace owner only). Browser roles cannot read `secret_id`, `vault.decrypted_secrets` or call `cp_ai_key_for_service` (service_role only). Verified by SQL impersonation: stranger set DENIED, authenticated key read DENIED, secret_id select DENIED, vault read DENIED, owner set OK.
+- Edge function `ai-coach` (verify_jwt): caller must be a member of the client's workspace; context is scoped to that one client; daily request limit per workspace; usage logged in `coachpilot_ai_usage`.
+- AI changes are proposals: the coach confirms before a program day is replaced or a meal is saved.
+- Not yet tested against a live AI provider (no key connected at release).

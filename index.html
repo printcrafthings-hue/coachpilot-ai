@@ -124,6 +124,19 @@ code{background:var(--soft);padding:1px 5px;border-radius:5px;font-size:.85em;ov
 body:has(#header[hidden]){padding-left:0}
 @media print{body{padding:0!important;background:#fff}header,main,#toast,dialog{display:none!important}#print{display:block;font:12pt/1.4 "Nunito Sans",Arial,sans-serif;color:#000}
  #print h1{font-size:20pt}#print table{width:100%;border-collapse:collapse;margin-bottom:14pt}#print th,#print td{border:1px solid #999;padding:4pt;font-size:10pt}#print .day{break-inside:avoid}}
+.msg.ai{max-width:96%;background:var(--card);border:1px solid var(--line)}
+.ai-card{margin-top:10px;border:1px solid var(--line);border-radius:14px;padding:12px;background:var(--soft2)}.ai-card h3{font-size:1.15rem;line-height:1.25}
+.ai-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}.ai-item small{color:var(--muted)}.ai-item>b{white-space:nowrap}#aiBox{position:relative}
+.ai-conf{text-align:right;line-height:1.1}.ai-conf b{color:#E8892F;font-size:1.25rem;display:block}.ai-conf small{font-size:.62rem;letter-spacing:.08em;color:var(--muted)}
+.ai-macros{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin:12px 0}.ai-macros>div:last-child{flex:1 1 220px!important}.ai-kcal{font-size:2.4rem;font-weight:900;color:#D9534A;line-height:1}.ai-kcal small{font-size:.9rem}
+.ai-bar{display:flex;height:7px;border-radius:6px;overflow:hidden;background:var(--line);margin-bottom:6px}.ai-bar i{display:block;height:100%}
+.ai-m{font-size:.66rem;font-weight:800;letter-spacing:.04em;display:flex;flex-direction:column}.ai-m b{font-size:1.05rem;color:var(--ink)}
+.ai-m.p,i.p{color:#4F7FDB}.ai-m.c,i.c{color:#4A9A3C}.ai-m.f,i.f{color:#D7791F}i.p,i.c,i.f{font-style:normal;font-weight:700}
+.ai-q{margin-top:8px;padding:10px;border-radius:10px;background:var(--card)}.ai-q>small:first-child{color:#D9534A;font-weight:800;letter-spacing:.06em}.ai-q p{margin:4px 0;font-weight:700}
+.ai-thumb{max-width:160px;max-height:160px;border-radius:10px;display:block;margin-bottom:6px}
+.ai-compose{margin-top:10px;border:1px solid var(--line);border-radius:16px;padding:8px}.ai-compose textarea{border:0;min-height:52px;width:100%;background:transparent}
+.iconbtn{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--line);border-radius:12px;font-size:1.2rem;cursor:pointer;margin:0}
+button.pill{border:1px solid var(--line);cursor:pointer;min-height:36px}
 </style>
 </head>
 <body>
@@ -140,8 +153,8 @@ body:has(#header[hidden]){padding-left:0}
 <dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <noscript><p style="padding:20px">CoachPilot needs JavaScript. Open this page in Safari or Chrome.</p></noscript>
-<script src="vendor/supabase.js?v=0.9.0"></script>
-<script src="config.js?v=0.9.0"></script>
-<script src="app.js?v=0.9.0"></script>
+<script src="vendor/supabase.js?v=0.10.0"></script>
+<script src="config.js?v=0.10.0"></script>
+<script src="app.js?v=0.10.0"></script>
 </body>
 </html>

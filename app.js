@@ -71,7 +71,7 @@ const defaultHabits = ['Water intake', 'Protein every meal', 'Daily steps', 'Sle
 
 // ---------- State ----------
 const S = { session: null, user: null, mode: 'loading', ws: null, me: null, lastSync: '' };
-const D = { clients: [], priv: {}, programs: [], sessions: [], logs: [], checkIns: [], ledger: [], exercises: [], habits: [], habitLogs: [], audit: [], hist: [], metrics: [], photos: [], weekly: [], messages: [], targets: [], food: [] };
+const D = { ai: null, clients: [], priv: {}, programs: [], sessions: [], logs: [], checkIns: [], ledger: [], exercises: [], habits: [], habitLogs: [], audit: [], hist: [], metrics: [], photos: [], weekly: [], messages: [], targets: [], food: [] };
 let selected = '', habitWeek = mondayOf(manilaDate()), sessionFilter = { client: '', date: '' }, libraryFilter = { q: '', p: '' }, memberSearch = '';
 
 // Adapters: database rows → the shapes the V0.6 coaching engine uses.
@@ -108,6 +108,7 @@ async function loadAll() {
     Object.assign(D, { clients: clients.map(mapClient), programs: programs.map(mapProgram), sessions: sessions.map(mapSession), logs: logs.map(mapLog),
       checkIns: checks.map(mapCheck), ledger, exercises: exercises.map(mapExercise), habits, habitLogs });
     await loadTracking('workspace_id', ws);
+    await loadAISettings();
   } else if (S.mode === 'client') {
     const id = S.me.id;
     const [clients, programs, sessions, logs, checks, ledger, exercises, habits, habitLogs] = await Promise.all([
@@ -483,7 +484,7 @@ sb.auth.onAuthStateChange((event, session) => {
 });
 
 // ---------- Navigation ----------
-const coachNav = [['today', 'Today'], ['clients', 'Clients'], ['program', 'Programs'], ['sessions', 'Sessions'], ['checkins', 'Check-ins'], ['chat', 'Chat'], ['nutrition', 'Nutrition'], ['habits', 'Habits'], ['library', 'Exercise library'], ['settings', 'Settings']];
+const coachNav = [['today', 'Today'], ['clients', 'Clients'], ['ai', 'AI Coach'], ['program', 'Programs'], ['sessions', 'Sessions'], ['checkins', 'Check-ins'], ['chat', 'Chat'], ['nutrition', 'Nutrition'], ['habits', 'Habits'], ['library', 'Exercise library'], ['settings', 'Settings']];
 const clientNav = [['home', 'Home'], ['myprogram', 'My program'], ['workouts', 'Workouts'], ['progress', 'Progress'], ['checkin', 'Check-in'], ['nutrition', 'Nutrition'], ['habits', 'Habits'], ['chat', 'Chat'], ['account', 'Account']];
 function route() { const [name, id] = location.hash.slice(1).split('/'); return { name: name || (S.mode === 'client' ? 'home' : 'today'), id: id ? decodeURIComponent(id) : '' }; }
 window.addEventListener('hashchange', () => { if (S.mode === 'coach' || S.mode === 'client') render(); });
@@ -504,7 +505,7 @@ function render() {
   $('nav').innerHTML = nav.map(([h, l]) => '<button type="button" data-go="' + h + '"' + (active === h ? ' aria-current="page"' : '') + '>' + esc(l) + badge(h) + '</button>').join('');
   const views = S.mode === 'coach'
     ? { today: todayView, clients: clientsView, client: () => clientDetail(r.id), program: () => programView(r.id), sessions: sessionsView, workout: () => workoutView(r.id), library: libraryView, habits: () => habitsView(r.id), settings: settingsView,
-        checkins: () => checkinsView(r.id), chat: () => chatView(r.id), nutrition: () => nutritionView(r.id) }
+        checkins: () => checkinsView(r.id), chat: () => chatView(r.id), nutrition: () => nutritionView(r.id), ai: () => aiView(r.id) }
     : { home: clientHome, myprogram: clientProgram, workouts: clientWorkouts, workout: () => workoutView(r.id), habits: () => habitsView(S.me.id), progress: clientProgressPage, account: accountView,
         checkin: () => checkinsView(), nutrition: () => nutritionView(), chat: () => chatView() };
   const view = views[r.name] || views[S.mode === 'coach' ? 'today' : 'home'];
@@ -588,7 +589,7 @@ function clientDetail(id) {
       '<p class="muted"><small>Clients can never see these notes.</small></p></section>' +
     '<section class="card"><h2>Profile</h2><p><b>Equipment</b><br>' + esc(equipmentList(c).join(', ') || 'Bodyweight') + '</p><p><b>Training age</b><br>' + c.trainingAgeMonths + ' months with coach</p><p><b>Start date</b><br>' + esc(c.startDate) + '</p><div class="row">' + button('Habits', 'gotoHabits', id) + button('Book session', 'bookFor', id) + '</div></section>' +
     '</div>' +
-    '<section class="card"><h2>Coaching</h2><div class="row">' + button('Chat' + (unreadFor(id) ? ' (' + unreadFor(id) + ' new)' : ''), 'goChat', id, 'primary') + button('Check-ins', 'goCheckins', id) + button('Nutrition', 'goNutrition', id) + button('Nutrition targets', 'targetsDialog', id) + '</div>' +
+    '<section class="card"><h2>Coaching</h2><div class="row">' + button('Chat' + (unreadFor(id) ? ' (' + unreadFor(id) + ' new)' : ''), 'goChat', id, 'primary') + button('✦ AI Coach', 'goAI', id) + button('Check-ins', 'goCheckins', id) + button('Nutrition', 'goNutrition', id) + button('Nutrition targets', 'targetsDialog', id) + '</div>' +
       (() => { const w = D.weekly.filter(x => x.client_id === id).sort((a, b) => b.week_start.localeCompare(a.week_start))[0]; return w ? '<p class="line"><small>Last check-in: week of ' + esc(niceDate(w.week_start)) + (w.reviewed_at ? ' · reviewed' : ' · <b>needs review</b>') + '</small></p>' : '<p class="line muted"><small>No weekly check-ins yet.</small></p>'; })() + '</section>' +
     '<section class="card"><h2>Upcoming sessions</h2>' + (upcoming.map(s => '<div class="list-row"><span>' + esc(niceDate(s.date)) + ' · ' + timeText(s.time) + ' · ' + esc(s.dayLabel || serviceOf(s)) + '</span>' + button('Open', 'openSession', s.sessionId) + '</div>').join('') || '<p class="muted">No upcoming sessions.</p>') + '</section>' +
     progressView(id, false) + pastLiftsCard(id) + bodyCard(id) + photosCard(id);
@@ -1102,7 +1103,7 @@ function settingsView() {
       field('Coach email', 'coach_email', w.coach_email, 'email', 'maxlength="200"') + field('Load increase (kg)', 'load_step', w.load_step, 'number', 'min="0.5" max="5" step="0.25" required') + '</div><button class="primary">Save</button></form></section>' +
     '<section class="card"><h2>Account & security</h2><p>Signed in as ' + esc(S.user.email) + '</p><div class="row">' + button('Change password', 'changePassword') + button('Sign out', 'signOut', '', 'danger') + '</div>' +
       '<p class="line muted"><small>Every table is protected by Row Level Security. Coaches only see their own workspace; clients only see their own records and never see coach-only notes.</small></p></section>' +
-    '<section class="card"><h2>Backup</h2><p>Download a copy of every record in your workspace (clients, notes, programs, sessions, logs, credits, habits).</p><p class="muted"><small>Contains private client information. Keep it in a private folder.</small></p>' + button('Download backup (JSON)', 'backup', '', 'primary') + '</section>' +
+    aiSettingsCard() + '<section class="card"><h2>Backup</h2><p>Download a copy of every record in your workspace (clients, notes, programs, sessions, logs, credits, habits).</p><p class="muted"><small>Contains private client information. Keep it in a private folder.</small></p>' + button('Download backup (JSON)', 'backup', '', 'primary') + '</section>' +
     '<section class="card"><h2>Recent activity</h2><div id="audit"><button type="button" data-action="loadAudit">Show audit log</button></div></section>' +
     '<section class="card"><h2>Platform plans</h2><p>Private beta: every feature unlocked, unlimited clients. Subscriptions and payments are not active.</p><p class="muted">Plan: ' + esc(w.plan) + '</p></section></div>';
 }
@@ -1439,7 +1440,7 @@ function nutritionView(cid) {
   const t = D.targets.find(x => x.client_id === cid) || {}, today = manilaDate(), tot = dayTotals(cid, today);
   const bar = (l, k, u) => { const goal = number(t[k]), v = number(tot[k]); return '<div style="margin:8px 0"><div class="row spread"><span>' + l + '</span><b>' + v + (goal ? ' / ' + goal : '') + ' ' + u + '</b></div>' + (goal ? '<div class="bar"><i style="width:' + Math.min(100, Math.round(v / goal * 100)) + '%"></i></div>' : '') + '</div>'; };
   const week = Array.from({ length: 7 }, (_, i) => shift(today, -6 + i)).map(d => [d, dayTotals(cid, d)]);
-  return head('Nutrition', coach ? 'Targets and food log.' : 'Log meals and water. Estimates are fine.', coach ? '<div class="row" style="align-items:end"><label>Client<select data-change="pickNutritionClient">' + options(D.clients.filter(c => c.status === 'active').map(c => [c.clientId, c.name]), cid) + '</select></label>' + button('Set targets', 'targetsDialog', cid, 'primary') + '</div>' : '') +
+  return head('Nutrition', coach ? 'Targets and food log.' : 'Log meals and water. Estimates are fine.', coach ? '<div class="row" style="align-items:end"><label>Client<select data-change="pickNutritionClient">' + options(D.clients.filter(c => c.status === 'active').map(c => [c.clientId, c.name]), cid) + '</select></label>' + button('✦ AI estimate', 'goAINutrition', cid) + button('Set targets', 'targetsDialog', cid, 'primary') + '</div>' : '') +
     (t.note ? '<p class="notice">' + esc(t.note) + '</p>' : '') +
     '<div class="grid"><section class="card"><h2>Today</h2>' + bar('Calories', 'calories', 'kcal') + bar('Protein', 'protein_g', 'g') + bar('Carbs', 'carbs_g', 'g') + bar('Fat', 'fat_g', 'g') + bar('Water', 'water_ml', 'ml') +
       '<div class="row" style="margin-top:10px">' + button('Log food', 'mealDialog', cid, 'primary') + button('+250 ml water', 'water', cid) + button('+500 ml', 'water500', cid) + '</div></section>' +
@@ -1457,8 +1458,133 @@ async function addWater(cid, ml) {
   await q(sb.from('coachpilot_nutrition_logs').insert({ workspace_id: client(cid).workspace_id, client_id: cid, log_date: manilaDate(), meal: 'Water', water_ml: ml }));
   await loadAll(); notify('+' + ml + ' ml water');
 }
+// ---------- V0.10 · AI Coach (coach only, workspace's own AI key) ----------
+const AI = { cid: '', mode: 'workout', threads: {}, busy: false, img: '', imgUrl: '' };
+const AI_PROVIDERS = [['anthropic', 'Claude (Anthropic)'], ['openai', 'OpenAI (ChatGPT)'], ['gemini', 'Google Gemini']];
+const AI_MODELS = { anthropic: 'claude-sonnet-5-5', openai: 'gpt-5-mini', gemini: 'gemini-2.5-flash' };
+const AI_KEYS = { anthropic: 'https://console.anthropic.com/settings/keys', openai: 'https://platform.openai.com/api-keys', gemini: 'https://aistudio.google.com/apikey' };
+const aiThread = () => (AI.threads[AI.cid + '|' + AI.mode] ||= []);
+const aiMeal = () => ({ 0: 'Breakfast', 1: 'Lunch', 2: 'Dinner' })[Math.min(2, Math.floor(Math.max(0, new Date().getHours() - 5) / 6))] || 'Snack';
+async function loadAISettings() {
+  try { const r = await q(sb.from('coachpilot_ai_settings').select('provider, model, key_hint, daily_limit, updated_at').eq('workspace_id', S.ws.id)); D.ai = r[0] || null; }
+  catch { D.ai = null; }
+}
+function aiProposalCard(p, i, applied) {
+  const ex = Array.isArray(p.exercises) ? p.exercises : [];
+  return '<div class="ai-card"><div class="row spread"><b>' + esc(p.day_label || 'Workout') + ' · ' + esc(p.focus || '') + '</b><span class="tag">' + ex.length + ' exercises</span></div>' +
+    (p.methodNote ? '<p class="muted"><small>' + esc(p.methodNote) + '</small></p>' : '') +
+    ex.map((e, n) => '<div class="ai-item"><span><b>' + (n + 1) + '. ' + esc(e.exercise) + '</b><br><small>' + esc([e.sets + ' × ' + (e.repMin === e.repMax ? e.repMin : e.repMin + '–' + e.repMax) + (e.timed ? ' s' : ''), e.targetRpe && 'RPE ' + e.targetRpe, e.rest && e.rest + ' s rest', e.method].filter(Boolean).join(' · ')) + '</small></span></div>').join('') +
+    '<div class="row" style="margin-top:10px">' + (applied ? '<span class="tag">✓ Applied to program</span>' : button('Apply to ' + (p.day_label || 'program'), 'aiApply', String(i), 'primary')) + '</div></div>';
+}
+function aiMealCard(m, i, saved) {
+  const t = m.totals || {}, P = number(t.protein_g), Cc = number(t.carbs_g), F = number(t.fat_g), tot = (P * 4 + Cc * 4 + F * 9) || 1;
+  const conf = Math.max(0, Math.min(100, Math.round(number(m.confidence))));
+  return '<div class="ai-card"><div class="row spread" style="align-items:flex-start;flex-wrap:nowrap"><h3 style="margin:0">' + esc(m.title || 'Meal estimate') + '</h3><div class="ai-conf"><b>' + conf + '%</b><small>CONFIDENCE</small></div></div>' +
+    '<div class="ai-macros"><div class="ai-kcal">' + Math.round(number(t.calories)) + '<small> kcal</small></div><div style="flex:1">' +
+    '<div class="ai-bar"><i style="width:' + (P * 4 / tot * 100) + '%;background:#6C9BF2"></i><i style="width:' + (Cc * 4 / tot * 100) + '%;background:#6CBF5E"></i><i style="width:' + (F * 9 / tot * 100) + '%;background:#F0963A"></i></div>' +
+    '<div class="row spread"><span class="ai-m p">PROTEIN<b>' + round(P) + ' g</b></span><span class="ai-m c">CARBS<b>' + round(Cc) + ' g</b></span><span class="ai-m f">FAT<b>' + round(F) + ' g</b></span></div></div></div>' +
+    (m.items || []).map(x => '<div class="ai-item"><span><b>' + esc(x.name) + '</b><br><small>' + esc(x.portion || '') + ' · <i class="p">' + round(number(x.protein_g)) + 'P</i> <i class="c">' + round(number(x.carbs_g)) + 'C</i> <i class="f">' + round(number(x.fat_g)) + 'F</i></small></span><b>' + Math.round(number(x.calories)) + ' <small>kcal</small></b></div>').join('') +
+    ((m.questions || []).length ? '<div class="ai-q"><small>NEEDS YOUR ANSWER</small>' + m.questions.map(x => '<p>' + esc(x) + '</p>').join('') + '<small class="muted">Reply below to refine, or save as is.</small></div>' : '') +
+    '<div class="row" style="margin-top:10px;align-items:end">' + (saved ? '<span class="tag">✓ Saved to food log</span>' : '<label style="flex:1;min-width:130px">Meal<select id="aiMealSel' + i + '">' + options(['Breakfast', 'Lunch', 'Dinner', 'Snack'], aiMeal()) + '</select></label>' + button('Save to ' + (client(AI.cid)?.name.split(' ')[0] || 'client') + '’s log', 'aiSaveMeal', String(i), 'primary')) + '</div></div>';
+}
+function aiView(cid) {
+  if (!D.clients.length) return head('AI Coach', '') + empty('Add a client first.');
+  const act = D.clients.filter(c => c.status === 'active');
+  AI.cid = cid || AI.cid || selected || act[0]?.clientId || D.clients[0].clientId; selected = AI.cid;
+  const c = client(AI.cid), th = aiThread(), nut = AI.mode === 'nutrition';
+  setTimeout(() => { const b = $('aiBox'); if (!b) return; const l = b.lastElementChild; if (l && l.classList.contains('ai') && l.querySelector('.ai-card')) { b.scrollTop = l.offsetTop - b.offsetTop - 8; } else b.scrollTop = b.scrollHeight; }, 0);
+  const chips = nut ? [] : ['Adjust today’s workout for ' + (c?.name.split(' ')[0] || 'my client'), 'Make it easier today (RPE 6)', 'Swap exercises that hurt the low back', 'Plan the next session'];
+  const top = head('AI Coach', 'Coach only. Ask for workout changes or estimate a meal.', '<div class="row" style="align-items:end"><label>Client<select data-change="aiClient">' + options(act.map(x => [x.clientId, x.name]), AI.cid) + '</select></label></div>') +
+    '<div class="seg" style="margin-bottom:12px"><button type="button" data-action="aiMode" data-id="workout" class="' + (nut ? '' : 'on') + '">Workout</button><button type="button" data-action="aiMode" data-id="nutrition" class="' + (nut ? 'on' : '') + '">Nutrition</button></div>';
+  if (!D.ai) return top + '<section class="card"><h2>Connect your AI first</h2><p>The AI Coach uses your own AI account (Claude, OpenAI or Gemini), so the cost goes to your account and your client data stays under your control.</p>' + button('Open AI settings', 'goSettings', '', 'primary') + '</section>';
+  const log = th.map((m, i) => m.role === 'user'
+    ? '<div class="msg mine">' + (m.imgUrl ? '<img src="' + esc(m.imgUrl) + '" alt="" class="ai-thumb">' : '') + '<p>' + esc(m.content).replace(/\n/g, '<br>') + '</p></div>'
+    : '<div class="msg ai"><p>' + esc(m.content).replace(/\n/g, '<br>') + '</p>' + (m.proposal ? aiProposalCard(m.proposal, i, m.applied) : '') + (m.meal ? aiMealCard(m.meal, i, m.saved) : '') + '</div>').join('');
+  return top + '<section class="card"><div id="aiBox" class="chat">' + (log || '<p class="muted">' + (nut ? 'Describe what ' + esc(c?.name.split(' ')[0] || 'the client') + ' ate, or add a photo of the meal.' : 'Ask for an adjustment, e.g. “Sally’s low back is tight today, adjust Day 1.” The AI sees the client’s goal, notes, program and recent logs.') + '</p>') +
+    (AI.busy ? '<div class="msg ai"><p><span class="spin"></span> Thinking…</p></div>' : '') + '</div>' +
+    (chips.length && !th.length ? '<div class="row" style="margin-top:8px">' + chips.map(x => '<button type="button" class="pill" data-action="aiChip" data-id="' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div>' : '') +
+    (AI.imgUrl ? '<div class="row" style="margin-top:8px;align-items:center"><img src="' + esc(AI.imgUrl) + '" alt="" class="ai-thumb">' + button('Remove photo', 'aiClearImg') + '</div>' : '') +
+    '<form id="aiForm" class="ai-compose"><textarea id="aiInput" name="text" maxlength="2000" placeholder="' + (nut ? 'Anything to estimate or change?' : 'Ask the AI coach…') + '"></textarea><div class="row spread" style="align-items:center">' +
+    (nut ? '<span class="row" style="gap:6px"><label class="iconbtn" title="Photo library">🖼<input type="file" accept="image/*" data-change="aiPhoto" hidden></label><label class="iconbtn" title="Camera">📷<input type="file" accept="image/*" capture="environment" data-change="aiPhoto" hidden></label></span>' : '<span class="muted"><small>' + esc(AI_PROVIDERS.find(p => p[0] === D.ai.provider)?.[1] || '') + '</small></span>') +
+    '<span class="row" style="gap:6px">' + (th.length ? button('Clear', 'aiClear') : '') + '<button class="primary"' + (AI.busy ? ' disabled' : '') + '>Send</button></span></div></form></section>' +
+    '<p class="muted"><small>AI suggestions are estimates. Review every change before applying it; you stay the coach.</small></p>';
+}
+async function aiSend(text) {
+  text = textValue(text, 2000);
+  if (AI.busy) return;
+  if (!text && !AI.img) { notify('Type a message' + (AI.mode === 'nutrition' ? ' or add a photo.' : '.'), true); return; }
+  const th = aiThread(), img = AI.img;
+  th.push({ role: 'user', content: text || 'Estimate this meal.', imgUrl: AI.imgUrl });
+  AI.img = ''; AI.imgUrl = ''; AI.busy = true; render();
+  try {
+    const body = { client_id: AI.cid, mode: AI.mode, messages: th.map(m => ({ role: m.role, content: m.role === 'assistant' && m.meal ? m.content + ' Estimate: ' + JSON.stringify(m.meal) : m.role === 'assistant' && m.proposal ? m.content + ' Proposal: ' + JSON.stringify(m.proposal) : m.content })), image: img || undefined };
+    const { data, error } = await sb.functions.invoke('ai-coach', { body });
+    if (error || data?.error) { let msg = data?.error || error?.message; try { msg = (await error?.context?.json())?.error || msg; } catch { /* keep */ } throw new Error(msg || 'The AI did not answer. Try again.'); }
+    th.push({ role: 'assistant', content: data.reply || (data.meal ? 'Here is my estimate.' : 'Done.'), proposal: data.proposal && Array.isArray(data.proposal.exercises) && data.proposal.exercises.length ? data.proposal : null, meal: data.meal && data.meal.totals ? data.meal : null });
+  } catch (err) { th.pop(); notify(friendly(err), true); if (!$('aiInput')?.value) setTimeout(() => { const t = $('aiInput'); if (t) t.value = text; }, 0); }
+  finally { AI.busy = false; if (route().name === 'ai') render(); }
+}
+function aiExercise(e) {
+  const name = textValue(e.exercise, 80) || 'Exercise', eq = textValue(e.equipment, 120), lib = D.exercises.find(x => x.exercise.toLowerCase() === name.toLowerCase());
+  const rpe = Math.min(10, Math.max(5, number(e.targetRpe, 7))), rMin = Math.max(1, Math.round(number(e.repMin, 8))), rMax = Math.max(rMin, Math.round(number(e.repMax, rMin)));
+  return { exercise: name, movementPattern: textValue(e.movementPattern, 30) || lib?.movementPattern || '', equipment: eq || lib?.equipment || '', regression: textValue(e.regression, 120) || lib?.regression || '', progression: textValue(e.progression, 120) || lib?.progression || '',
+    videoURL: lib?.videoURL || 'https://www.youtube.com/results?search_query=' + encodeURIComponent(name + ' exercise form'), instructions: textValue(e.instructions, 300) || lib?.instructions || '',
+    loaded: /dumbbell|kettlebell|barbell|cable|machine|plate/i.test(eq || lib?.equipment || ''), timed: !!e.timed, sets: Math.min(8, Math.max(1, Math.round(number(e.sets, 3)))), repMin: rMin, repMax: rMax,
+    rest: Math.min(300, Math.max(15, Math.round(number(e.rest, 75)))), tempo: e.timed ? 'Breathe steadily' : 'Lower in 2 seconds, pause, then return with control', targetWeight: null, targetRpe: rpe, rir: 10 - rpe, group: '', method: textValue(e.method, 40) };
+}
+async function aiApply(i) {
+  const m = aiThread()[Number(i)], p = m?.proposal; if (!p) return;
+  const c = client(AI.cid), list = blocks(AI.cid), block = list[list.length - 1];
+  const label = textValue(p.day_label, 30) || 'Day 1';
+  const day = { label, focus: textValue(p.focus, 60) || 'AI adjusted', warmup: '3 min easy movement, then RAMP warm-up (mobility + activation).', cooldown: '2–4 min easy walking, relaxed breathing and gentle stretches.', methodNote: textValue(p.methodNote, 300), exercises: p.exercises.slice(0, 10).map(aiExercise) };
+  if (block) {
+    const plan = structuredClone(block.plan || {}); plan.days ||= [];
+    const idx = plan.days.findIndex(d => String(d.label).toLowerCase() === label.toLowerCase());
+    if (!await confirmBox((idx >= 0 ? 'Replace ' + label + ' in ' : 'Add ' + label + ' to ') + c.name + '’s program (block ' + block.blockNumber + ')?', 'Apply')) return;
+    if (idx >= 0) plan.days[idx] = { ...plan.days[idx], ...day, warmupList: plan.days[idx].warmupList, cooldownMode: plan.days[idx].cooldownMode }; else plan.days.push(day);
+    await savePlan(block, plan);
+  } else {
+    if (!await confirmBox('Create a new draft program for ' + c.name + ' with ' + label + '?', 'Create')) return;
+    await q(sb.from('coachpilot_programs').insert({ workspace_id: c.workspace_id, client_id: AI.cid, block_number: 1, start_date: manilaDate(), weeks: 4, status: 'draft', plan: { minutes: c.sessionMinutes || 60, model: 'Foundation', requestedMethod: '', blockGoal: c.goal || '', days: [day] } }));
+  }
+  m.applied = true; await loadAll(); notify('Applied to ' + c.name.split(' ')[0] + '’s program.');
+}
+async function aiSaveMeal(i) {
+  const m = aiThread()[Number(i)], meal = m?.meal; if (!meal) return;
+  const t = meal.totals || {}, c = client(AI.cid), sel = $('aiMealSel' + i);
+  const desc = textValue((meal.title || 'Meal') + ': ' + (meal.items || []).map(x => x.name + (x.portion ? ' (' + x.portion + ')' : '')).join(', '), 300);
+  const g = v => Math.min(400, Math.max(0, round(number(v))));
+  await q(sb.from('coachpilot_nutrition_logs').insert({ workspace_id: c.workspace_id, client_id: AI.cid, log_date: manilaDate(), meal: sel?.value || aiMeal(), description: desc + ' · AI estimate', calories: Math.min(5000, Math.max(0, Math.round(number(t.calories)))), protein_g: g(t.protein_g), carbs_g: Math.min(900, Math.max(0, round(number(t.carbs_g)))), fat_g: Math.min(300, Math.max(0, round(number(t.fat_g)))) }));
+  m.saved = true; await loadAll(); notify('Saved to ' + c.name.split(' ')[0] + '’s food log.');
+}
+function aiPhoto(file) {
+  if (!file) return;
+  if (!/^image\//.test(file.type)) { notify('Pick a photo.', true); return; }
+  const img = new Image(), url = URL.createObjectURL(file);
+  img.onload = () => {
+    const s = Math.min(1, 1024 / Math.max(img.width, img.height)), cv = document.createElement('canvas');
+    cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s); cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    const d = cv.toDataURL('image/jpeg', 0.8); URL.revokeObjectURL(url);
+    AI.imgUrl = d; AI.img = d.split(',')[1]; render();
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); notify('That photo could not be opened. Try a JPG or PNG.', true); };
+  img.src = url;
+}
+function aiSettingsCard() {
+  const a = D.ai, prov = a?.provider || 'anthropic';
+  return '<section class="card"><h2>AI assistant</h2>' +
+    (a ? '<p>Connected: <b>' + esc(AI_PROVIDERS.find(p => p[0] === a.provider)?.[1]) + '</b> · key ' + esc(a.key_hint || '') + '<br><small class="muted">Model ' + esc(a.model) + ' · limit ' + a.daily_limit + ' requests/day</small></p>' : '<p class="muted">Not connected. The AI Coach uses your own AI account, billed by the provider.</p>') +
+    '<form id="aiSettings"><div class="fields">' + '<label>Provider<select name="provider" data-change="aiProvider">' + options(AI_PROVIDERS, prov) + '</select></label>' + field('Model', 'model', a?.model || AI_MODELS[prov], 'text', 'maxlength="80" required') +
+    field(a ? 'New API key (leave blank to keep)' : 'API key', 'key', '', 'password', 'autocomplete="off" maxlength="300"' + (a ? '' : ' required')) + field('Daily request limit', 'daily_limit', a?.daily_limit || 150, 'number', 'min="1" max="2000" required') + '</div>' +
+    '<div class="row"><button class="primary">' + (a ? 'Save' : 'Connect AI') + '</button>' + (a ? button('Remove key', 'aiRemoveKey', '', 'danger') : '') + '</div></form>' +
+    '<p class="line muted"><small>Get a key: <a href="' + AI_KEYS[prov] + '" target="_blank" rel="noopener" id="aiKeyLink">' + esc(AI_KEYS[prov].replace('https://', '')) + '</a>. Set a monthly spending limit there too. Your key is stored encrypted on the server and is never shown again or sent to clients. When you use the AI, the client’s first name, goal, coach notes, program and recent logs are sent to that provider.</small></p></section>';
+}
 // ---------- Event wiring ----------
 const actions = {
+  aiMode: m => { AI.mode = m === 'nutrition' ? 'nutrition' : 'workout'; AI.img = ''; AI.imgUrl = ''; }, aiChip: t => aiSend(t), aiApply, aiSaveMeal,
+  aiClear: () => { AI.threads[AI.cid + '|' + AI.mode] = []; }, aiClearImg: () => { AI.img = ''; AI.imgUrl = ''; }, goSettings: () => go('settings'),
+  goAI: id => { AI.mode = 'workout'; go('ai/' + id); }, goAINutrition: id => { AI.mode = 'nutrition'; go('ai/' + id); },
+  aiRemoveKey: async () => { if (!await confirmBox('Remove the AI key? The AI Coach will stop working until you connect a key again.', 'Remove', true)) return; await q(sb.rpc('cp_clear_ai_key', { ws: S.ws.id })); await loadAISettings(); notify('AI key removed.'); },
   retry: () => boot(), skipPassword: () => { history.replaceState(null, '', location.pathname); return boot(); }, sync: () => refresh(false), signOut: async () => { await sb.auth.signOut(); },
   changePassword: () => modal('Change password', field('New password (8+ characters)', 'password', '', 'password', 'required minlength="8" autocomplete="new-password"'), async f => { await q(sb.auth.updateUser({ password: f.get('password') })); notify('Password changed.'); }),
   goClient: id => go('client/' + id), gotoProgram: id => go('program/' + id), gotoHabits: id => go('habits/' + id), goProgram: () => go('myprogram'),
@@ -1512,7 +1638,7 @@ const actions = {
   backup, loadAudit: async () => { const rows = await q(sb.from('coachpilot_audit_logs').select('*').eq('workspace_id', S.ws.id).order('at', { ascending: false }).limit(25));
     $('audit').innerHTML = rows.map(r => '<p class="line"><small>' + esc(new Date(r.at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })) + ' · ' + esc(r.action) + ' · ' + esc(r.table_name.replace('coachpilot_', '')) + (r.actor === S.user.id ? ' · you' : '') + '</small></p>').join('') || '<p class="muted">No activity yet.</p>'; }
 };
-const noRedraw = new Set(['finishWorkout', 'wkMenu', 'wkAdd', 'toggleTheme', 'quickLift', 'pasteLifts', 'noop', 'addMetric', 'addPhoto', 'weeklyForm', 'reviewCheckin', 'targetsDialog', 'mealDialog', 'startWorkout', 'finishWorkout', 'goChat', 'goChatSelf', 'goCheckins', 'goNutrition', 'setClientPassword', 'skipPassword', 'retry', 'sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
+const noRedraw = new Set(['aiChip', 'goAI', 'goAINutrition', 'goSettings', 'finishWorkout', 'wkMenu', 'wkAdd', 'toggleTheme', 'quickLift', 'pasteLifts', 'noop', 'addMetric', 'addPhoto', 'weeklyForm', 'reviewCheckin', 'targetsDialog', 'mealDialog', 'startWorkout', 'finishWorkout', 'goChat', 'goChatSelf', 'goCheckins', 'goNutrition', 'setClientPassword', 'skipPassword', 'retry', 'sessionMessage', 'invite', 'printProgram', 'backup', 'loadAudit', 'changePassword', 'stopwatch', 'resetClock', 'copyText']);
 document.addEventListener('click', async e => {
   const auth = e.target.closest('[data-auth]'); if (auth) { authView(auth.dataset.auth); return; }
   const nav = e.target.closest('[data-go]'); if (nav) { go(nav.dataset.go); return; }
@@ -1531,6 +1657,9 @@ document.addEventListener('change', async e => {
     if (ch === 'pickHabitClient') go('habits/' + t.value);
     if (ch === 'pickChatClient') go('chat/' + t.value);
     if (ch === 'pickNutritionClient') go('nutrition/' + t.value);
+    if (ch === 'aiClient') go('ai/' + t.value);
+    if (ch === 'aiPhoto') { aiPhoto(t.files?.[0]); t.value = ''; }
+    if (ch === 'aiProvider') { const f = t.form, m = f.elements.model; if (!m.value || Object.values(AI_MODELS).includes(m.value)) m.value = AI_MODELS[t.value]; const l = $('aiKeyLink'); if (l) { l.href = AI_KEYS[t.value]; l.textContent = AI_KEYS[t.value].replace('https://', ''); } }
     if (ch === 'filterClient') { sessionFilter.client = t.value; render(); }
     if (ch === 'filterDate') { sessionFilter.date = t.value; render(); }
     if (ch === 'libPattern') { libraryFilter.p = t.value; render(); }
@@ -1550,6 +1679,13 @@ document.addEventListener('input', e => {
 document.addEventListener('submit', async e => {
   const f = e.target;
   if (f.id === 'chatForm') { e.preventDefault(); await sendMessage(f); return; }
+  if (f.id === 'aiForm') { e.preventDefault(); await aiSend($('aiInput')?.value); return; }
+  if (f.id === 'aiSettings') {
+    e.preventDefault(); const v = Object.fromEntries(new FormData(f)), btn = f.querySelector('button.primary'); btn.disabled = true;
+    try { await q(sb.rpc('cp_set_ai_key', { ws: S.ws.id, p_provider: v.provider, p_model: textValue(v.model, 80), p_key: String(v.key || '').trim(), p_daily_limit: Math.round(number(v.daily_limit, 150)) })); await loadAISettings(); notify(v.key ? 'AI connected. Open AI Coach to try it.' : 'AI settings saved.'); render(); }
+    catch (err) { notify(friendly(err), true); } finally { btn.disabled = false; }
+    return;
+  }
   if (f.id === 'wsForm') {
     e.preventDefault(); const btn = f.querySelector('button'); btn.disabled = true;
     try { await q(sb.rpc('cp_create_workspace', { ws_name: textValue(new FormData(f).get('name'), 120) })); await boot(); go('today'); } catch (err) { notify(friendly(err), true); } finally { btn.disabled = false; }
