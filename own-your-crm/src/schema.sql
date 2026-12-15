@@ -42,3 +42,11 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_client ON credit_ledger(client_id);
 ALTER TABLE slots ADD COLUMN client_id INTEGER;
+-- v2: workout programs and nutrition plans (AI draft, coach edits)
+CREATE TABLE IF NOT EXISTS plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,               -- 'workout' or 'nutrition'
+  title TEXT, content TEXT NOT NULL, created_at INTEGER, updated_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_plans_client ON plans(client_id, kind);

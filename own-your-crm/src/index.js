@@ -231,6 +231,38 @@ async function callOpenAI(env, s, lead, messages) {
   throw new Error("Too many tool rounds");
 }
 
+// ---------- AI plans ----------
+async function askOpenAI(env, model, prompt) {
+  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY not set");
+  const base = env.OPENAI_BASE_URL || "https://api.openai.com/v1";
+  const res = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
+    body: JSON.stringify({ model, messages: [{ role: "system", content: PLAN_RULES }, { role: "user", content: prompt }] }),
+  });
+  if (!res.ok) throw new Error(`OpenAI ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return ((await res.json()).choices[0].message.content || "").trim();
+}
+const PLAN_RULES =
+  "You are an experienced, certified strength coach and sports nutritionist writing a DRAFT for a coach to review. " +
+  "Write in simple English a Filipino client understands. Plain text only: no markdown symbols (#, *, |), use short lines and dashes. " +
+  "Be safe and conservative; respect every injury or limitation listed. Never give medical advice; say 'check with your doctor' when relevant.";
+const field = (label, v) => (v ? `${label}: ${v}\n` : "");
+function workoutPrompt(c, b) {
+  return "Make a workout program.\n" + field("Client", c.name) + field("Coach notes", c.notes) +
+    field("Goal", b.goal) + field("Level", b.level) + field("Days per week", b.days) + field("Weeks", b.weeks) +
+    field("Equipment", b.equipment) + field("Injuries/limitations", b.limitations) +
+    "Format: for each week and day, list warm-up, then exercises as 'Exercise - sets x reps - rest - RPE', then cool-down. " +
+    "Add a short progression rule per week and a deload note if more than 4 weeks.";
+}
+function nutritionPrompt(c, b) {
+  return "Make a nutrition plan.\n" + field("Client", c.name) + field("Coach notes", c.notes) +
+    field("Goal", b.goal) + field("Sex", b.sex) + field("Age", b.age) + field("Weight (kg)", b.weight) + field("Height (cm)", b.height) +
+    field("Activity", b.activity) + field("Food preferences/allergies", b.prefs) +
+    "Include: daily calories and macros (protein/carbs/fat in grams) with one line on how you computed them, " +
+    "water target, then a sample 1-day Filipino meal plan (budget-friendly, common foods like rice, eggs, chicken, fish, vegetables) with grams per meal, and 5 simple habits.";
+}
+
 // ---------- reminders (cron) ----------
 async function sendReminders(env) {
   const s = await getSettings(env);
@@ -381,7 +413,8 @@ async function adminApi(request, env, path) {
     const bookings = (await env.DB.prepare("SELECT id, starts_at, attendance FROM slots WHERE client_id = ? ORDER BY starts_at DESC LIMIT 100")
       .bind(body.id).all()).results.map((x) => ({ ...x, time: fmtTime(x.starts_at) }));
     const credits = ledger.reduce((a, l) => a + l.change, 0);
-    return json({ client, ledger, bookings, credits });
+    const plans = (await env.DB.prepare("SELECT * FROM plans WHERE client_id = ? ORDER BY id DESC").bind(body.id).all()).results;
+    return json({ client, ledger, bookings, credits, plans });
   }
   if (path === "/api/admin/clients/buy") {
     const pkg = await env.DB.prepare("SELECT * FROM packages WHERE id = ?").bind(body.package_id).first();
@@ -413,6 +446,31 @@ async function adminApi(request, env, path) {
     const r = await env.DB.prepare("UPDATE slots SET client_id = ? WHERE id = ? AND lead_id IS NULL AND client_id IS NULL")
       .bind(body.client_id, body.slot_id).run();
     return r.meta.changes ? json({ ok: true }) : json({ error: "May naka-book na sa slot na ito" }, 409);
+  }
+  // ----- v2: AI plans (workout program, nutrition) -----
+  if (path === "/api/admin/plans/generate") {
+    const client = await env.DB.prepare("SELECT * FROM clients WHERE id = ?").bind(body.client_id).first();
+    if (!client) return json({ error: "Walang client" }, 404);
+    const kind = body.kind === "nutrition" ? "nutrition" : "workout";
+    const prompt = kind === "workout" ? workoutPrompt(client, body) : nutritionPrompt(client, body);
+    let content;
+    try {
+      content = await askOpenAI(env, (await getSettings(env)).openai_model, prompt);
+    } catch (e) {
+      return json({ error: "Hindi nakagawa ng plan: " + String(e).slice(0, 200) }, 502);
+    }
+    const title = kind === "workout" ? `${body.goal || "Program"} · ${body.days || 3}x/week · ${body.weeks || 4} weeks` : `Nutrition · ${body.goal || ""}`;
+    const r = await env.DB.prepare("INSERT INTO plans (client_id, kind, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(client.id, kind, title, content, now, now).run();
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  if (path === "/api/admin/plans/save") {
+    await env.DB.prepare("UPDATE plans SET content = ?, updated_at = ? WHERE id = ?").bind(String(body.content || ""), now, body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/plans/delete") {
+    await env.DB.prepare("DELETE FROM plans WHERE id = ?").bind(body.id).run();
+    return json({ ok: true });
   }
   if (path === "/api/admin/run-reminders") {
     return json({ ok: true, sent: await sendReminders(env) });

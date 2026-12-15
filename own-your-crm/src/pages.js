@@ -83,7 +83,7 @@ function render(){const L=S.leads,need=L.filter(l=>l.needs_human).length;documen
  '<button class="b" onclick="saveSettings()">Save</button> <span id="saved" class="muted"></span></div>'+
  '<div class="card"><b>Secrets</b> <span class="muted">(sine-set sa Cloudflare, hindi dito)</span><br>OpenAI key '+ok(c.openai_key)+' · FB Page token '+ok(c.fb_page_token)+' · FB verify token '+ok(c.fb_verify_token)+' · FB app secret '+ok(c.fb_app_secret)+
  '<p class="muted">Messenger webhook URL: '+esc(location.origin)+'/webhook · Test chat: <a href="/chat" target="_blank">'+esc(location.origin)+'/chat</a></p><button class="s" onclick="logout()">Log out</button></div>';
- document.getElementById('s_web').value=st.web_chat_enabled;if(openLead)showLead(openLead);if(openClient)showClient(openClient)}
+ document.getElementById('s_web').value=st.web_chat_enabled;if(openLead)showLead(openLead);if(openClient&&!document.querySelector('#w_btn:disabled,#n_btn:disabled'))showClient(openClient)}
 async function showLead(id){openLead=id;const d=await api('lead',{id});const l=d.lead;
  document.getElementById('leadBox').innerHTML='<div class="card"><b>'+esc(l.name||'Lead #'+l.id)+'</b> <span class="muted">'+esc(l.phone||'')+'</span> '+
  (l.needs_human?'<button class="s" onclick="botOn('+id+',true)">Ibalik sa bot</button>':'<button class="s" onclick="botOn('+id+',false)">Ako na sasagot</button>')+
@@ -99,8 +99,30 @@ async function showClient(id){openClient=id;const d=await api('clients/get',{id}
  '<div class="row" style="margin-top:12px"><div><label>Magbenta ng package</label><select id="bp_pkg">'+(pk||'<option value="">Gumawa muna ng package sa ibaba</option>')+'</select></div><div><label>Binayad (₱, blank = buong presyo)</label><input id="bp_paid" type="number" min="0"></div><div style="flex:0"><button class="b" onclick="buyPkg('+c.id+')">Bentahan</button></div></div>'+
  '<div class="row"><div><label>Dagdag/bawas na credits (hal. 1 o -1)</label><input id="adj_n" type="number"></div><div><label>Dahilan</label><input id="adj_r"></div><div style="flex:0"><button class="s" onclick="adjust('+c.id+')">Save</button></div></div>'+
  '<label>Credit history</label><table>'+d.ledger.map(l=>'<tr><td class="muted">'+new Date(l.created_at).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'})+'</td><td>'+esc(l.reason||'')+(l.amount_paid!=null?' · ₱'+Number(l.amount_paid).toLocaleString():'')+(l.package_id&&l.valid_days?' · valid hanggang '+new Date(l.created_at+l.valid_days*864e5).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'}):'')+'</td><td><b>'+(l.change>0?'+':'')+l.change+'</b></td></tr>').join('')+'</table>'+
- '<label>Bookings</label><table>'+d.bookings.map(b=>'<tr><td>'+esc(b.time)+'</td><td>'+(b.attendance==='showed'?'Sumipot':b.attendance==='no_show'?'No-show':'')+'</td></tr>').join('')+'</table></div>';
+ '<label>Bookings</label><table>'+d.bookings.map(b=>'<tr><td>'+esc(b.time)+'</td><td>'+(b.attendance==='showed'?'Sumipot':b.attendance==='no_show'?'No-show':'')+'</td></tr>').join('')+'</table></div>'+
+ '<div class="card"><b>Workout program</b> <span class="muted">(AI draft, i-edit mo bago ibigay)</span><div class="row">'+
+ '<div><label>Goal</label><select id="w_goal"><option>Fat loss</option><option>Muscle gain</option><option>Strength</option><option>General fitness</option></select></div>'+
+ '<div><label>Level</label><select id="w_level"><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></div>'+
+ '<div><label>Days per week</label><select id="w_days"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></div>'+
+ '<div><label>Weeks</label><select id="w_weeks"><option selected>4</option><option>8</option><option>12</option></select></div></div>'+
+ '<div class="row"><div><label>Equipment</label><input id="w_eq" value="Dumbbells, barbell, bench, cables, bands"></div><div><label>Injuries/limitations</label><input id="w_lim" placeholder="hal. masakit ang tuhod"></div></div><br>'+
+ '<button class="b" id="w_btn" onclick="genPlan('+c.id+',\\'workout\\')">Gumawa ng program</button> <span class="muted" id="w_msg"></span>'+plansHtml(d.plans,'workout')+'</div>'+
+ '<div class="card"><b>Nutrition at macros</b> <span class="muted">(AI draft, i-edit mo bago ibigay)</span><div class="row">'+
+ '<div><label>Goal</label><select id="n_goal"><option>Fat loss</option><option>Maintain</option><option>Muscle gain</option></select></div>'+
+ '<div><label>Sex</label><select id="n_sex"><option>Female</option><option>Male</option></select></div>'+
+ '<div><label>Age</label><input id="n_age" type="number"></div><div><label>Weight (kg)</label><input id="n_w" type="number"></div><div><label>Height (cm)</label><input id="n_h" type="number"></div></div>'+
+ '<div class="row"><div><label>Activity</label><select id="n_act"><option>Sedentary (office)</option><option selected>Light (2-3x/week)</option><option>Active (4-5x/week)</option><option>Very active</option></select></div><div><label>Food preferences/allergies</label><input id="n_pref" placeholder="hal. walang pork, allergic sa shrimp"></div></div><br>'+
+ '<button class="b" id="n_btn" onclick="genPlan('+c.id+',\\'nutrition\\')">Gumawa ng nutrition plan</button> <span class="muted" id="n_msg"></span>'+plansHtml(d.plans,'nutrition')+'</div>';
  document.getElementById('clientBox').scrollIntoView({block:'nearest'})}
+function plansHtml(plans,kind){return plans.filter(p=>p.kind===kind).map(p=>'<div style="margin-top:12px;border-top:1px solid #eee;padding-top:8px"><b>'+esc(p.title||'')+'</b> <span class="muted">'+new Date(p.created_at).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'})+'</span>'+
+ '<textarea id="plan'+p.id+'" style="min-height:260px;font-family:ui-monospace,monospace;font-size:13px">'+esc(p.content)+'</textarea>'+
+ '<button class="s" onclick="savePlan('+p.id+')">Save</button><button class="s" onclick="printPlan('+p.id+')">Print / PDF</button><button class="s" onclick="delPlan('+p.id+')">Tanggalin</button></div>').join('')}
+async function genPlan(id,kind){const w=kind==='workout',btn=document.getElementById(w?'w_btn':'n_btn'),msg=document.getElementById(w?'w_msg':'n_msg');
+ const b=w?{goal:w_goal.value,level:w_level.value,days:w_days.value,weeks:w_weeks.value,equipment:w_eq.value,limitations:w_lim.value}:{goal:n_goal.value,sex:n_sex.value,age:n_age.value,weight:n_w.value,height:n_h.value,activity:n_act.value,prefs:n_pref.value};
+ btn.disabled=true;msg.textContent='Ginagawa... (mga 20-60 segundo)';const r=await api('plans/generate',{client_id:id,kind,...b});btn.disabled=false;msg.textContent='';if(r.error){alert(r.error);return}await showClient(id)}
+async function savePlan(id){await api('plans/save',{id,content:document.getElementById('plan'+id).value});alert('Saved')}
+async function delPlan(id){if(confirm('Tanggalin ang plan na ito?')){await api('plans/delete',{id});showClient(openClient)}}
+function printPlan(id){const t=document.getElementById('plan'+id).value,w=window.open('');w.document.write('<pre style="font:14px/1.5 system-ui;white-space:pre-wrap;padding:24px"></pre>');w.document.querySelector('pre').textContent=t;w.print()}
 async function newClient(){const n=nc_name.value.trim();if(!n)return;const r=await api('clients/save',{name:n,phone:nc_phone.value});openClient=r.id;await load()}
 async function saveClient(id){const r=await api('clients/save',{id,name:ec_name.value,phone:ec_phone.value,email:ec_email.value,notes:ec_notes.value});if(r.error)alert(r.error);await load()}
 async function buyPkg(id){if(!bp_pkg.value)return;const r=await api('clients/buy',{client_id:id,package_id:bp_pkg.value,amount_paid:bp_paid.value});if(r.error)alert(r.error);await load()}
