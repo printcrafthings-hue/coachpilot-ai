@@ -11,6 +11,13 @@ What it does:
 5. **Dashboard** (`/admin`): leads, chat history, sagot bilang coach, bookings, attendance (sumipot / no-show), open slots, settings.
 6. **Web test chat** (`/chat`): parang Messenger, para sa demo kahit wala pang FB Page connection. Puwedeng i-off sa Settings.
 
+**v2 (nasa dashboard din):**
+
+7. **Clients:** automatic mula sa booking, o walk-in. May notes, packages at credits (−1 kada sumipot/no-show, bumabalik kapag in-undo).
+8. **Workout program** at **Nutrition/macros:** AI draft kada client, ine-edit, sine-save at pini-print ng coach.
+9. **Habits:** 7-day tick grid kada client.
+10. **Sales (POS):** record ng benta (Cash, GCash, Maya, Card, Bank transfer) at totals kada araw at buwan. Walang online payment gateway.
+
 Lahat ng oras ay Manila time.
 
 ## Files
