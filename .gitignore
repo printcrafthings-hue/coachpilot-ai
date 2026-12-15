@@ -3,3 +3,6 @@
 .env*
 backups/
 *backup*.json
+.dev.vars
+.wrangler/
+node_modules/

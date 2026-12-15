@@ -1,0 +1,24 @@
+name = "own-your-crm"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+# Reminders: check every 15 minutes
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "own-your-crm"
+database_id = "REPLACE_WITH_D1_ID"
+
+# Secrets (set with `npx wrangler secret put NAME`, never commit them):
+#   ADMIN_PASSWORD   dashboard password
+#   OPENAI_API_KEY   client's own OpenAI key
+#   FB_PAGE_TOKEN    Page access token (Messenger)
+#   FB_VERIFY_TOKEN  any text you choose, also typed in Meta webhook setup
+#   FB_APP_SECRET    optional, checks that webhooks really come from Meta
+
+[[rules]]
+type = "Text"
+globs = ["**/*.sql"]
+fallthrough = true
