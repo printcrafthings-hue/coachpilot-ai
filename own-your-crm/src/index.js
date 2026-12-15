@@ -20,6 +20,10 @@ const DEFAULT_SETTINGS = {
   web_chat_enabled: "1",
   reminder_24h: "Hi {name}! Reminder lang po: may session kayo sa {time}, sa {studio}. Kita-kits! Reply lang kung kailangan i-resched.",
   reminder_2h: "Hi {name}! See you in 2 hours ({time}) sa {studio}. 💪",
+  brand_niche: "",
+  brand_audience: "",
+  brand_voice: "",
+  brand_offer: "",
 };
 
 // ---------- helpers ----------
@@ -233,13 +237,13 @@ async function callOpenAI(env, s, lead, messages) {
 }
 
 // ---------- AI plans ----------
-async function askOpenAI(env, model, prompt) {
+async function askOpenAI(env, model, prompt, system = PLAN_RULES) {
   if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY not set");
   const base = env.OPENAI_BASE_URL || "https://api.openai.com/v1";
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
-    body: JSON.stringify({ model, messages: [{ role: "system", content: PLAN_RULES }, { role: "user", content: prompt }] }),
+    body: JSON.stringify({ model, messages: [{ role: "system", content: system }, { role: "user", content: prompt }] }),
   });
   if (!res.ok) throw new Error(`OpenAI ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return ((await res.json()).choices[0].message.content || "").trim();
@@ -262,6 +266,25 @@ function nutritionPrompt(c, b) {
     field("Activity", b.activity) + field("Food preferences/allergies", b.prefs) +
     "Include: daily calories and macros (protein/carbs/fat in grams) with one line on how you computed them, " +
     "water target, then a sample 1-day Filipino meal plan (budget-friendly, common foods like rice, eggs, chicken, fish, vegetables) with grams per meal, and 5 simple habits.";
+}
+
+// ---------- Content (from CoachCreator AI) ----------
+const CONTENT_RULES =
+  "You are a social media content strategist for Filipino fitness coaches and studios, writing a DRAFT the coach will review. " +
+  "Write in natural Taglish unless the brand voice says otherwise. Plain text only: no markdown symbols (#, *, |), use short lines and dashes. " +
+  "Be practical for one coach filming on a phone. No fake claims, no guaranteed results, no medical advice.";
+const brandText = (s) =>
+  field("Business", s.studio_name) + field("Niche", s.brand_niche) + field("Target audience", s.brand_audience) +
+  field("Brand voice", s.brand_voice) + field("Main offer", s.brand_offer) + field("Studio info", s.studio_info);
+function contentPlanPrompt(s) {
+  return "Make a 30-day content plan.\n" + brandText(s) +
+    "Include: 3-4 content pillars, how many posts per week and which days, a simple weekly filming workflow, " +
+    "one KPI to track, then a day-by-day list for 30 days (Day 1 to Day 30: pillar - topic - hook).";
+}
+function scriptPrompt(s, b, plan) {
+  return "Write ONE short-form video script.\n" + brandText(s) + field("Platform", b.platform) + field("Post date", b.date) +
+    field("Topic (from coach)", b.topic) + (plan ? "Approved 30-day plan (pick a fitting topic from it if no topic given):\n" + plan.slice(0, 4000) + "\n" : "") +
+    "Return these parts: TOPIC, HOOK (first 3 seconds), SCRIPT (30-45 seconds, with what to show on screen), CAPTION, HASHTAGS (5), CTA.";
 }
 
 // ---------- reminders (cron) ----------
@@ -525,6 +548,45 @@ async function adminApi(request, env, path) {
     const today = (await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS t FROM sales WHERE created_at >= ?").bind(dayStart).first()).t;
     const month = byMethod.reduce((a, r) => a + r.total, 0);
     return json({ list, byMethod, today, month, methods: METHODS });
+  }
+  // ----- Content (from CoachCreator AI) -----
+  if (path === "/api/admin/content") {
+    const list = (await env.DB.prepare("SELECT * FROM content_items ORDER BY id DESC LIMIT 100").all()).results;
+    return json({ list });
+  }
+  if (path === "/api/admin/content/generate") {
+    const s = await getSettings(env);
+    const kind = body.kind === "plan" ? "plan" : "script";
+    let prompt;
+    if (kind === "plan") prompt = contentPlanPrompt(s);
+    else {
+      const plan = await env.DB.prepare("SELECT content FROM content_items WHERE kind = 'plan' ORDER BY (status = 'approved') DESC, id DESC LIMIT 1").first();
+      prompt = scriptPrompt(s, body, plan && plan.content);
+    }
+    let content;
+    try {
+      content = await askOpenAI(env, s.openai_model, prompt, CONTENT_RULES);
+    } catch (e) {
+      return json({ error: "Hindi nakagawa: " + String(e).slice(0, 200) }, 502);
+    }
+    const title = kind === "plan" ? "30-day content plan" : (body.topic || "Reel script");
+    const r = await env.DB.prepare(
+      "INSERT INTO content_items (kind, title, platform, post_date, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).bind(kind, String(title).slice(0, 120), kind === "plan" ? null : String(body.platform || ""), kind === "plan" ? null : String(body.date || ""), content, now, now).run();
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  if (path === "/api/admin/content/save") {
+    await env.DB.prepare("UPDATE content_items SET content = ?, updated_at = ? WHERE id = ?").bind(String(body.content || ""), now, body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/content/status") {
+    const status = body.status === "approved" ? "approved" : "draft";
+    await env.DB.prepare("UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?").bind(status, now, body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/content/delete") {
+    await env.DB.prepare("DELETE FROM content_items WHERE id = ?").bind(body.id).run();
+    return json({ ok: true });
   }
   if (path === "/api/admin/run-reminders") {
     return json({ ok: true, sent: await sendReminders(env) });

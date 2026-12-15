@@ -66,3 +66,11 @@ CREATE TABLE IF NOT EXISTS sales (
   ledger_id INTEGER, created_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_sales_time ON sales(created_at);
+-- v2: Content (from CoachCreator AI): 30-day content plans and reel scripts, AI draft, coach approves
+CREATE TABLE IF NOT EXISTS content_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,               -- 'plan' (30-day plan) or 'script' (reel script)
+  title TEXT, platform TEXT, post_date TEXT, content TEXT NOT NULL,
+  status TEXT DEFAULT 'draft',      -- 'draft' or 'approved'
+  created_at INTEGER, updated_at INTEGER
+);

@@ -17,6 +17,7 @@ What it does:
 8. **Workout program** at **Nutrition/macros:** AI draft kada client, ine-edit, sine-save at pini-print ng coach.
 9. **Habits:** 7-day tick grid kada client.
 10. **Sales (POS):** record ng benta (Cash, GCash, Maya, Card, Bank transfer) at totals kada araw at buwan. Walang online payment gateway.
+11. **Content** (galing sa CoachCreator AI): brand profile, AI 30-day content plan, AI reel script (hook, script, caption, CTA), Approve at Copy.
 
 Lahat ng oras ay Manila time.
 

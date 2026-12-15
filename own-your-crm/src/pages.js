@@ -18,12 +18,12 @@ label{font-size:13px;color:#555;display:block;margin:10px 0 4px}.tag{font-size:1
 export const ADMIN_HTML = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dashboard</title><style>${STYLE}</style></head><body>
 <header><h1 id="title">Dashboard</h1><nav id="nav" hidden>
-<button data-t="leads" class="on">Leads</button><button data-t="bookings">Bookings</button><button data-t="clients">Clients</button><button data-t="sales">Sales</button><button data-t="slots">Open slots</button><button data-t="settings">Settings</button>
+<button data-t="leads" class="on">Leads</button><button data-t="bookings">Bookings</button><button data-t="clients">Clients</button><button data-t="sales">Sales</button><button data-t="content">Content</button><button data-t="slots">Open slots</button><button data-t="settings">Settings</button>
 </nav></header>
 <main>
 <div id="login" class="card"><label>Password</label><input id="pw" type="password"><br><br><button class="b" id="loginBtn">Log in</button> <span id="loginErr" class="muted"></span></div>
 <div id="app" hidden>
- <section id="t-leads"></section><section id="t-bookings" hidden></section><section id="t-clients" hidden></section><section id="t-sales" hidden></section><section id="t-slots" hidden></section><section id="t-settings" hidden></section>
+ <section id="t-leads"></section><section id="t-bookings" hidden></section><section id="t-clients" hidden></section><section id="t-sales" hidden></section><section id="t-content" hidden></section><section id="t-slots" hidden></section><section id="t-settings" hidden></section>
 </div>
 </main>
 <script>
@@ -73,7 +73,7 @@ function render(){const L=S.leads,need=L.filter(l=>l.needs_human).length;documen
  '<div class="card"><table><tr><th>Client</th><th>Credits</th><th></th></tr>'+S.clients.map(c=>'<tr><td>'+esc(c.name)+'<br><span class="muted">'+esc(c.phone||'')+'</span></td><td>'+(c.credits>0?'<span class="tag green">'+c.credits+'</span>':'<span class="tag red">'+c.credits+'</span>')+'</td><td><button class="s" onclick="showClient('+c.id+')">Buksan</button></td></tr>').join('')+'</table>'+(S.clients.length?'':'<p class="muted">Wala pang client. Automatic na nagiging client ang nagbu-book sa chat.</p>')+'</div><div id="clientBox"></div>'+
  '<div class="card"><b>Packages</b><table><tr><th>Package</th><th>Sessions</th><th>Presyo</th><th>Valid</th><th></th></tr>'+S.packages.map(p=>'<tr><td>'+esc(p.name)+'</td><td>'+p.sessions+'</td><td>₱'+p.price.toLocaleString()+'</td><td>'+(p.valid_days?p.valid_days+' araw':'—')+'</td><td><button class="s" onclick="delPkg('+p.id+')">Tanggalin</button></td></tr>').join('')+'</table>'+
  '<div class="row"><div><label>Pangalan ng package</label><input id="np_name" placeholder="hal. 10 Sessions"></div><div><label>Ilang sessions</label><input id="np_sessions" type="number" min="1"></div><div><label>Presyo (₱)</label><input id="np_price" type="number" min="0"></div><div><label>Valid ilang araw (optional)</label><input id="np_days" type="number" min="1"></div><div style="flex:0"><button class="b" onclick="newPkg()">Add</button></div></div></div>';
- renderSales();
+ renderSales();renderContent();
  const st=S.settings,c=S.checks,ok=v=>v?'<span class="tag green">set</span>':'<span class="tag red">wala pa</span>';
  document.getElementById('t-settings').innerHTML='<div class="card"><label>Pangalan ng studio</label><input id="s_name" value="'+esc(st.studio_name)+'">'+
  '<label>Studio info at FAQ (dito kumukuha ng sagot ang bot: presyo, schedule, location)</label><textarea id="s_info">'+esc(st.studio_info)+'</textarea>'+
@@ -99,6 +99,42 @@ async function renderSales(){const d=await api('sales');const co='<option value=
  '<div class="card"><b>Bagong benta</b> <span class="muted">(para sa package, gamitin ang Bentahan sa Clients para madagdag ang credits)</span><div class="row"><div><label>Item</label><input id="s_item" placeholder="hal. Drop-in session, tubig, t-shirt"></div><div><label>Halaga (₱)</label><input id="s_amt" type="number" min="0"></div>'+
  '<div><label>Paano nagbayad</label><select id="s_method">'+d.methods.map(m=>'<option>'+m+'</option>').join('')+'</select></div><div><label>Client (optional)</label><select id="s_client">'+co+'</select></div><div style="flex:0"><button class="b" onclick="addSale()">Add</button></div></div></div>'+
  '<div class="card"><table><tr><th>Petsa</th><th>Item</th><th>Client</th><th>Paraan</th><th>Halaga</th><th></th></tr>'+d.list.map(x=>'<tr><td class="muted">'+esc(x.time)+'</td><td>'+esc(x.item)+'</td><td>'+esc(x.client_name||'')+'</td><td>'+esc(x.method)+'</td><td><b>'+peso(x.amount)+'</b></td><td><button class="s" onclick="delSale('+x.id+')">Tanggalin</button></td></tr>').join('')+'</table>'+(d.list.length?'':'<p class="muted">Wala pang benta.</p>')+'</div>'}
+let contentBusy=false;
+async function renderContent(force){if(contentBusy)return;const box=document.getElementById('t-content');
+ if(!force&&box.innerHTML&&document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#t-content'))return;
+ if(!force&&box.querySelector('textarea[data-dirty]'))return;
+ const d=await api('content'),st=S.settings,plans=d.list.filter(x=>x.kind==='plan'),scripts=d.list.filter(x=>x.kind==='script');
+ const item=x=>'<div style="margin-top:12px;border-top:1px solid #eee;padding-top:8px"><b>'+esc(x.title||'')+'</b> '+(x.status==='approved'?'<span class="tag green">Approved</span>':'<span class="tag">Draft</span>')+
+  ' <span class="muted">'+esc([x.platform,x.post_date].filter(Boolean).join(' · '))+' · ginawa '+new Date(x.created_at).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'})+'</span>'+
+  '<textarea id="ci'+x.id+'" oninput="this.dataset.dirty=1" style="min-height:220px;font-family:ui-monospace,monospace;font-size:13px">'+esc(x.content)+'</textarea>'+
+  '<button class="s" onclick="saveContent('+x.id+')">Save</button>'+(x.status==='approved'?'<button class="s" onclick="setContent('+x.id+',0)">Ibalik sa draft</button>':'<button class="s" onclick="setContent('+x.id+',1)">Approve</button>')+
+  '<button class="s" onclick="copyContent('+x.id+')">Copy</button><button class="s" onclick="delContent('+x.id+')">Tanggalin</button></div>';
+ box.innerHTML='<div class="card"><b>Brand profile</b> <span class="muted">(dito ibinabase ng AI ang content mo)</span><div class="row">'+
+ '<div><label>Niche</label><input id="b_niche" value="'+esc(st.brand_niche)+'" placeholder="hal. strength training para sa women 40+"></div>'+
+ '<div><label>Target audience</label><input id="b_aud" value="'+esc(st.brand_audience)+'" placeholder="hal. working moms sa Quezon City"></div></div><div class="row">'+
+ '<div><label>Tono / boses</label><input id="b_voice" value="'+esc(st.brand_voice)+'" placeholder="hal. Taglish, friendly, motivating"></div>'+
+ '<div><label>Main offer</label><input id="b_offer" value="'+esc(st.brand_offer)+'" placeholder="hal. 10-session package, free trial"></div></div><br>'+
+ '<button class="b" onclick="saveBrand()">Save brand</button> <span id="b_saved" class="muted"></span></div>'+
+ '<div class="card"><b>30-day content plan</b> <span class="muted">(AI draft, i-edit at i-Approve mo)</span><br><br>'+
+ '<button class="b" id="cp_btn" onclick="genContent(\\'plan\\')">Gumawa ng 30-day plan</button> <span class="muted" id="cp_msg"></span>'+plans.map(item).join('')+'</div>'+
+ '<div class="card"><b>Reel script</b> <span class="muted">(gagamitin ang naka-Approve na 30-day plan kung meron)</span><div class="row">'+
+ '<div><label>Platform</label><select id="cs_plat"><option>Facebook Reels</option><option>Instagram Reels</option><option>TikTok</option></select></div>'+
+ '<div><label>Petsa ng post</label><input id="cs_date" type="date"></div>'+
+ '<div><label>Topic (optional)</label><input id="cs_topic" placeholder="blank = AI ang pipili mula sa plan"></div></div><br>'+
+ '<button class="b" id="cs_btn" onclick="genContent(\\'script\\')">Gumawa ng reel script</button> <span class="muted" id="cs_msg"></span>'+scripts.map(item).join('')+
+ (scripts.length?'':'<p class="muted">Wala pang script.</p>')+'</div>'}
+async function saveBrand(){await api('settings',{brand_niche:b_niche.value,brand_audience:b_aud.value,brand_voice:b_voice.value,brand_offer:b_offer.value});
+ document.activeElement.blur();await load();document.getElementById('b_saved').textContent='Saved'}
+async function genContent(kind){const p=kind==='plan',btn=document.getElementById(p?'cp_btn':'cs_btn'),msg=document.getElementById(p?'cp_msg':'cs_msg');
+ const b=p?{kind}:{kind,platform:cs_plat.value,date:cs_date.value,topic:cs_topic.value};
+ btn.disabled=true;contentBusy=true;msg.textContent='Ginagawa... (mga 20-60 segundo)';
+ let r;try{r=await api('content/generate',b)}finally{contentBusy=false;btn.disabled=false;msg.textContent=''}
+ if(r.error){alert(r.error);return}await renderContent(true)}
+async function saveContent(id){await api('content/save',{id,content:document.getElementById('ci'+id).value});document.activeElement.blur();await renderContent(true);alert('Saved')}
+async function setContent(id,on){const t=document.getElementById('ci'+id);if(t.dataset.dirty)await api('content/save',{id,content:t.value});
+ await api('content/status',{id,status:on?'approved':'draft'});await renderContent(true)}
+async function copyContent(id){const t=document.getElementById('ci'+id);try{await navigator.clipboard.writeText(t.value);alert('Na-copy na')}catch(e){t.select();document.execCommand('copy');alert('Na-copy na')}}
+async function delContent(id){if(confirm('Tanggalin ito?')){await api('content/delete',{id});await renderContent(true)}}
 async function addSale(){const r=await api('sales/add',{item:s_item.value,amount:s_amt.value,method:s_method.value,client_id:s_client.value});if(r.error){alert(r.error);return}document.activeElement.blur();await load()}
 async function delSale(id){if(confirm('Tanggalin ang benta? Kung package ito, babawiin din ang credits.')){await api('sales/delete',{id});await load()}}
 async function showClient(id){openClient=id;const d=await api('clients/get',{id});const c=d.client;
