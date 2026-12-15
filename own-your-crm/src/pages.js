@@ -35,13 +35,22 @@ function logout(){localStorage.removeItem('pw');PW='';document.getElementById('a
 document.getElementById('loginBtn').onclick=async()=>{PW=document.getElementById('pw').value;try{await load();localStorage.setItem('pw',PW)}catch(e){document.getElementById('loginErr').textContent='Mali ang password'}};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
  document.querySelectorAll('main section').forEach(s=>s.hidden=s.id!=='t-'+b.dataset.t)});
-async function load(){S=await api('state');document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;document.getElementById('nav').hidden=false;
+let seenNeed=null;
+function beep(){try{const c=new AudioContext(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.2;o.start();o.stop(c.currentTime+.4)}catch(e){}}
+function notifyNew(){const ids=S.leads.filter(l=>l.needs_human).map(l=>l.id);
+ if(seenNeed){const fresh=S.leads.filter(l=>l.needs_human&&!seenNeed.includes(l.id));
+  if(fresh.length){beep();const t='Kailangan ka: '+(fresh[0].name||'bagong lead')+(fresh[0].handoff_reason?' ('+fresh[0].handoff_reason+')':'');
+   if(window.Notification&&Notification.permission==='granted')new Notification(t)}}
+ seenNeed=ids}
+async function enableNotif(){if(!window.Notification){alert('Hindi suportado ng browser na ito ang notifications');return}await Notification.requestPermission();beep();render()}
+async function load(){S=await api('state');notifyNew();document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;document.getElementById('nav').hidden=false;
  document.getElementById('title').textContent=S.settings.studio_name+' · Dashboard';render()}
 function render(){const L=S.leads,need=L.filter(l=>l.needs_human).length;document.title=(need?'('+need+') ':'')+'Dashboard';
  const booked=S.slots.filter(x=>x.lead_id),open=S.slots.filter(x=>!x.lead_id&&x.starts_at>S.now);
  const past=booked.filter(x=>x.starts_at<S.now),shows=past.filter(x=>x.attendance==='showed').length,ns=past.filter(x=>x.attendance==='no_show').length;
  document.getElementById('t-leads').innerHTML=
  '<div class="card"><b>'+L.length+'</b> leads · <b>'+booked.length+'</b> bookings · <b>'+need+'</b> kailangan ka · sumipot '+shows+' / no-show '+ns+'</div>'+
+ (window.Notification&&Notification.permission!=='granted'?'<div class="card"><button class="b" onclick="enableNotif()">I-on ang notifications</button> <span class="muted">Tutunog at magpa-pop-up kapag may chat na kailangan ka. Dapat bukas ang dashboard.</span></div>':'')+
  (need?'<div class="card" style="border-left:4px solid #ef4444"><b>Kailangan ka ('+need+')</b><br><span class="muted">Hindi sumasagot ang bot sa mga chat na ito hanggang ibalik mo.</span></div>':'')+
  '<div class="card"><table><tr><th>Lead</th><th>Channel</th><th>Status</th><th>Huling message</th><th></th></tr>'+
  L.map(l=>'<tr><td>'+esc(l.name||'(walang pangalan)')+'<br><span class="muted">'+esc(l.phone||'')+'</span></td><td>'+esc(l.channel)+'</td><td>'+
@@ -84,7 +93,7 @@ async function delSlot(id){await api('slots/delete',{id});await load()}
 async function runRem(){const r=await api('run-reminders',{});document.getElementById('remOut').textContent='Naipadala: '+r.sent;await load()}
 async function saveSettings(){await api('settings',{studio_name:s_name.value,studio_info:s_info.value,reminder_24h:s_r24.value,reminder_2h:s_r2.value,openai_model:s_model.value,web_chat_enabled:s_web.value});
  document.getElementById('saved').textContent='Saved';await load()}
-if(PW)load().catch(()=>{});setInterval(()=>{if(PW&&!document.getElementById('app').hidden&&!document.activeElement.matches('input,textarea'))load().catch(()=>{})},30000);
+if(PW)load().catch(()=>{});setInterval(()=>{if(PW&&!document.getElementById('app').hidden&&!document.activeElement.matches('input,textarea'))load().catch(()=>{})},15000);
 </script></body></html>`;
 
 export const CHAT_HTML = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
