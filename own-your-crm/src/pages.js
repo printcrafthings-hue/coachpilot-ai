@@ -79,10 +79,13 @@ function render(){const L=S.leads,need=L.filter(l=>l.needs_human).length;documen
  '<label>Studio info at FAQ (dito kumukuha ng sagot ang bot: presyo, schedule, location)</label><textarea id="s_info">'+esc(st.studio_info)+'</textarea>'+
  '<label>Reminder 24 oras bago ({name}, {time}, {studio})</label><input id="s_r24" value="'+esc(st.reminder_24h)+'">'+
  '<label>Reminder 2 oras bago</label><input id="s_r2" value="'+esc(st.reminder_2h)+'">'+
+ '<label>Coach email (dito pupunta ang alert kapag "Kailangan ka")</label><input id="s_cemail" value="'+esc(st.coach_email||'')+'">'+
  '<label>OpenAI model</label><input id="s_model" value="'+esc(st.openai_model)+'">'+
  '<label>Web test chat (/chat)</label><select id="s_web"><option value="1">On</option><option value="0">Off</option></select><br><br>'+
  '<button class="b" onclick="saveSettings()">Save</button> <span id="saved" class="muted"></span></div>'+
- '<div class="card"><b>Secrets</b> <span class="muted">(sine-set sa Cloudflare, hindi dito)</span><br>OpenAI key '+ok(c.openai_key)+' · FB Page token '+ok(c.fb_page_token)+' · FB verify token '+ok(c.fb_verify_token)+' · FB app secret '+ok(c.fb_app_secret)+
+ '<div class="card"><b>Secrets</b> <span class="muted">(sine-set sa Cloudflare, hindi dito)</span><br>OpenAI key '+ok(c.openai_key)+' · FB Page token '+ok(c.fb_page_token)+' · FB verify token '+ok(c.fb_verify_token)+' · FB app secret '+ok(c.fb_app_secret)+' · SMS (Semaphore) '+ok(c.semaphore)+' · Email (Resend) '+ok(c.resend)+
+ '<div class="row" style="margin-top:8px"><div><label>Test SMS sa number</label><input id="t_sms" placeholder="09xxxxxxxxx"></div><div style="flex:0"><button class="s" onclick="testSend(\\'sms\\',t_sms.value)">Send test SMS</button></div>'+
+ '<div><label>Test email sa</label><input id="t_email" placeholder="email@gmail.com"></div><div style="flex:0"><button class="s" onclick="testSend(\\'email\\',t_email.value)">Send test email</button></div></div>'+
  '<p class="muted">Messenger webhook URL: '+esc(location.origin)+'/webhook · Test chat: <a href="/chat" target="_blank">'+esc(location.origin)+'/chat</a></p><button class="s" onclick="logout()">Log out</button></div>';
  document.getElementById('s_web').value=st.web_chat_enabled;if(openLead)showLead(openLead);if(openClient&&!document.querySelector('#w_btn:disabled,#n_btn:disabled'))showClient(openClient)}
 async function showLead(id){openLead=id;const d=await api('lead',{id});const l=d.lead;
@@ -150,6 +153,7 @@ async function adjust(id){const r=await api('clients/adjust',{client_id:id,chang
 async function newPkg(){const r=await api('packages/save',{name:np_name.value,sessions:np_sessions.value,price:np_price.value,valid_days:np_days.value});if(r.error)alert(r.error);await load()}
 async function delPkg(id){if(confirm('Tanggalin ang package? Hindi maaapektuhan ang nabiling credits.')){await api('packages/delete',{id});await load()}}
 async function bookSlot(id){const v=document.getElementById('bk'+id).value;if(!v)return;const r=await api('slots/book',{slot_id:id,client_id:v});if(r.error)alert(r.error);await load()}
+async function testSend(kind,to){if(!to)return;const r=await api('test-send',{kind,to});alert(r.ok?'Naipadala!':'Hindi naipadala: '+(r.error||''))}
 async function reply(id){const t=document.getElementById('replyText').value.trim();if(!t)return;const r=await api('lead/reply',{id,text:t});if(r.error)alert(r.error);await load()}
 async function botOn(id,on){await api('lead/bot',{id,bot_on:on});await load()}
 async function att(id,a){await api('slots/attendance',{id,attendance:a});await load()}
@@ -157,7 +161,7 @@ async function cancelB(id){if(confirm('I-cancel ang booking? Babalik sa open ang
 async function addSlot(){const v=document.getElementById('slotAt').value;if(!v)return;await api('slots/add',{start:v,weeks:document.getElementById('slotWeeks').value});await load()}
 async function delSlot(id){await api('slots/delete',{id});await load()}
 async function runRem(){const r=await api('run-reminders',{});document.getElementById('remOut').textContent='Naipadala: '+r.sent;await load()}
-async function saveSettings(){await api('settings',{studio_name:s_name.value,studio_info:s_info.value,reminder_24h:s_r24.value,reminder_2h:s_r2.value,openai_model:s_model.value,web_chat_enabled:s_web.value});
+async function saveSettings(){await api('settings',{studio_name:s_name.value,studio_info:s_info.value,reminder_24h:s_r24.value,reminder_2h:s_r2.value,openai_model:s_model.value,coach_email:s_cemail.value,web_chat_enabled:s_web.value});
  document.getElementById('saved').textContent='Saved';await load()}
 if(PW)load().catch(()=>{});setInterval(()=>{if(PW&&!document.getElementById('app').hidden&&!document.activeElement.matches('input,textarea'))load().catch(()=>{})},15000);
 </script></body></html>`;

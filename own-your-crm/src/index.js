@@ -18,6 +18,7 @@ const DEFAULT_SETTINGS = {
     "FAQ: Walang membership fee. Magdala ng tubig at towel.",
   openai_model: "gpt-5.4-mini",
   web_chat_enabled: "1",
+  coach_email: "",
   reminder_24h: "Hi {name}! Reminder lang po: may session kayo sa {time}, sa {studio}. Kita-kits! Reply lang kung kailangan i-resched.",
   reminder_2h: "Hi {name}! See you in 2 hours ({time}) sa {studio}. 💪",
 };
@@ -92,6 +93,32 @@ async function sendMessenger(env, psid, text, isReminder = false) {
   return res.ok ? { ok: true } : { ok: false, error: await res.text() };
 }
 
+// ---------- SMS (Semaphore, PH) and email (Resend) ----------
+async function sendSms(env, number, text) {
+  if (!env.SEMAPHORE_API_KEY) return { ok: false, error: "SEMAPHORE_API_KEY not set" };
+  const form = new URLSearchParams({ apikey: env.SEMAPHORE_API_KEY, number, message: text });
+  if (env.SEMAPHORE_SENDER) form.set("sendername", env.SEMAPHORE_SENDER);
+  const res = await fetch(env.SEMAPHORE_URL || "https://api.semaphore.co/api/v4/messages", { method: "POST", body: form });
+  const body = await res.text();
+  return res.ok && !/error/i.test(body.slice(0, 200)) ? { ok: true } : { ok: false, error: body.slice(0, 300) };
+}
+async function sendEmail(env, to, subject, text) {
+  if (!env.RESEND_API_KEY) return { ok: false, error: "RESEND_API_KEY not set" };
+  const res = await fetch(env.RESEND_URL || "https://api.resend.com/emails", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${env.RESEND_API_KEY}`, "user-agent": "own-your-crm" },
+    body: JSON.stringify({ from: env.EMAIL_FROM || "Own your CRM <onboarding@resend.dev>", to: [to], subject, text }),
+  });
+  return res.ok ? { ok: true } : { ok: false, error: (await res.text()).slice(0, 300) };
+}
+async function notifyCoach(env, lead, reason) {
+  const s = await getSettings(env);
+  if (!s.coach_email) return;
+  const r = await sendEmail(env, s.coach_email, `Kailangan ka: ${lead.name || "bagong lead"}`,
+    `May chat na kailangan ang coach.\n\nLead: ${lead.name || "(walang pangalan)"} ${lead.phone || ""}\nDahilan: ${reason}\n\nBuksan ang dashboard: /admin`);
+  if (!r.ok) console.log("coach email failed", r.error);
+}
+
 async function verifyMetaSignature(env, request, raw) {
   if (!env.FB_APP_SECRET) return true;
   const sig = request.headers.get("x-hub-signature-256") || "";
@@ -159,6 +186,7 @@ async function runTool(env, lead, name, args) {
   }
   if (name === "handoff_to_coach") {
     await env.DB.prepare("UPDATE leads SET needs_human = 1, handoff_reason = ? WHERE id = ?").bind(args.reason || "", lead.id).run();
+    await notifyCoach(env, lead, args.reason || "");
     return { ok: true };
   }
   return { ok: false, error: "unknown tool" };
@@ -269,8 +297,11 @@ async function sendReminders(env) {
   const s = await getSettings(env);
   const now = Date.now();
   const { results } = await env.DB.prepare(
-    `SELECT slots.*, leads.channel, leads.external_id, leads.name FROM slots JOIN leads ON leads.id = slots.lead_id
-     WHERE slots.attendance IS NULL AND slots.starts_at > ? AND slots.starts_at <= ?
+    `SELECT slots.*, leads.channel, leads.external_id, COALESCE(clients.name, leads.name) AS name,
+            COALESCE(clients.phone, leads.phone) AS phone, clients.email
+     FROM slots LEFT JOIN leads ON leads.id = slots.lead_id LEFT JOIN clients ON clients.id = slots.client_id
+     WHERE (slots.lead_id IS NOT NULL OR slots.client_id IS NOT NULL)
+       AND slots.attendance IS NULL AND slots.starts_at > ? AND slots.starts_at <= ?
        AND (slots.reminded_24 = 0 OR slots.reminded_2 = 0)`
   ).bind(now, now + 24 * HOUR).all();
   let sent = 0;
@@ -287,13 +318,15 @@ async function sendReminders(env) {
     }
     const tpl = kind === "2h" ? s.reminder_2h : s.reminder_24h;
     const text = tpl.replaceAll("{name}", r.name || "").replaceAll("{time}", fmtTime(r.starts_at)).replaceAll("{studio}", s.studio_name);
-    let ok = true;
-    if (r.channel === "messenger") {
-      const res = await sendMessenger(env, r.external_id, text, true);
-      ok = res.ok;
-      if (!ok) console.log("reminder failed", r.id, res.error);
-    }
-    if (ok) await addMessage(env, r.lead_id, "assistant", text); // web chat sees it in its thread
+    // Send on every channel we have; the reminder counts as sent if any one works.
+    const results = [];
+    if (r.channel === "messenger") results.push(await sendMessenger(env, r.external_id, text, true));
+    if (r.channel === "web") results.push({ ok: true }); // shows in the web chat thread
+    if (r.phone && env.SEMAPHORE_API_KEY) results.push(await sendSms(env, r.phone, text));
+    if (r.email && env.RESEND_API_KEY) results.push(await sendEmail(env, r.email, `Reminder: ${s.studio_name}`, text));
+    const ok = results.some((x) => x.ok);
+    for (const x of results) if (!x.ok) console.log("reminder channel failed", r.id, x.error);
+    if (ok && r.lead_id) await addMessage(env, r.lead_id, "assistant", text);
     const cols = kind === "2h" ? "reminded_2 = 1, reminded_24 = 1" : "reminded_24 = 1";
     await env.DB.prepare(`UPDATE slots SET ${cols}, remind_failed = ? WHERE id = ?`).bind(ok ? 0 : 1, r.id).run();
     if (ok) sent++;
@@ -334,6 +367,7 @@ async function adminApi(request, env, path) {
     const checks = {
       openai_key: !!env.OPENAI_API_KEY, fb_page_token: !!env.FB_PAGE_TOKEN,
       fb_verify_token: !!env.FB_VERIFY_TOKEN, fb_app_secret: !!env.FB_APP_SECRET,
+      semaphore: !!env.SEMAPHORE_API_KEY, resend: !!env.RESEND_API_KEY,
     };
     const clients = (await env.DB.prepare(
       `SELECT clients.*, COALESCE((SELECT SUM(change) FROM credit_ledger WHERE client_id = clients.id), 0) AS credits
@@ -525,6 +559,11 @@ async function adminApi(request, env, path) {
     const today = (await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS t FROM sales WHERE created_at >= ?").bind(dayStart).first()).t;
     const month = byMethod.reduce((a, r) => a + r.total, 0);
     return json({ list, byMethod, today, month, methods: METHODS });
+  }
+  if (path === "/api/admin/test-send") {
+    const r = body.kind === "sms" ? await sendSms(env, String(body.to || ""), "Test SMS mula sa Own your CRM 👍")
+      : await sendEmail(env, String(body.to || ""), "Test email mula sa Own your CRM", "Gumagana ang email. 👍");
+    return json(r, r.ok ? 200 : 502);
   }
   if (path === "/api/admin/run-reminders") {
     return json({ ok: true, sent: await sendReminders(env) });
