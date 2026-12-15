@@ -42,7 +42,11 @@ let schemaReady = false;
 async function ensureSchema(env) {
   if (schemaReady) return;
   const stmts = SCHEMA.split(";").map((s) => s.replace(/--.*$/gm, "").trim()).filter(Boolean);
-  await env.DB.batch(stmts.map((s) => env.DB.prepare(s)));
+  const create = stmts.filter((s) => !/^ALTER/i.test(s));
+  await env.DB.batch(create.map((s) => env.DB.prepare(s)));
+  for (const s of stmts.filter((s) => /^ALTER/i.test(s))) {
+    try { await env.DB.prepare(s).run(); } catch (e) { if (!/duplicate column/i.test(String(e))) throw e; }
+  }
   schemaReady = true;
 }
 
@@ -142,10 +146,13 @@ const TOOLS = [
 async function runTool(env, lead, name, args) {
   if (name === "book_slot") {
     const now = Date.now();
-    const r = await env.DB.prepare("UPDATE slots SET lead_id = ? WHERE id = ? AND lead_id IS NULL AND starts_at > ?")
+    const r = await env.DB.prepare("UPDATE slots SET lead_id = ? WHERE id = ? AND lead_id IS NULL AND client_id IS NULL AND starts_at > ?")
       .bind(lead.id, args.slot_id, now).run();
     if (!r.meta.changes) return { ok: false, error: "Slot is no longer available." };
     await env.DB.prepare("UPDATE leads SET name = ?, phone = ? WHERE id = ?").bind(args.name, args.phone, lead.id).run();
+    await env.DB.prepare("INSERT INTO clients (lead_id, name, phone, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(lead_id) DO UPDATE SET phone = COALESCE(clients.phone, excluded.phone)")
+      .bind(lead.id, args.name, args.phone, now).run();
+    await env.DB.prepare("UPDATE slots SET client_id = (SELECT id FROM clients WHERE lead_id = ?) WHERE id = ?").bind(lead.id, args.slot_id).run();
     const slot = await env.DB.prepare("SELECT starts_at FROM slots WHERE id = ?").bind(args.slot_id).first();
     return { ok: true, booked_time: fmtTime(slot.starts_at) };
   }
@@ -165,7 +172,7 @@ async function botReply(env, lead, text) {
   const s = await getSettings(env);
   const now = Date.now();
   const { results: open } = await env.DB.prepare(
-    "SELECT id, starts_at FROM slots WHERE lead_id IS NULL AND starts_at > ? AND starts_at < ? ORDER BY starts_at LIMIT 30"
+    "SELECT id, starts_at FROM slots WHERE lead_id IS NULL AND client_id IS NULL AND starts_at > ? AND starts_at < ? ORDER BY starts_at LIMIT 30"
   ).bind(now + HOUR, now + 14 * 24 * HOUR).all();
   const { results: mine } = await env.DB.prepare(
     "SELECT starts_at FROM slots WHERE lead_id = ? AND starts_at > ? ORDER BY starts_at"
@@ -261,6 +268,16 @@ async function sendReminders(env) {
   return sent;
 }
 
+// One credit is used when a booked session is marked "showed" or "no_show"; it comes back if that is undone.
+async function chargeSlot(env, slotId) {
+  const slot = await env.DB.prepare("SELECT * FROM slots WHERE id = ?").bind(slotId).first();
+  await env.DB.prepare("DELETE FROM credit_ledger WHERE slot_id = ?").bind(slotId).run();
+  if (slot && slot.client_id && (slot.attendance === "showed" || slot.attendance === "no_show")) {
+    await env.DB.prepare("INSERT INTO credit_ledger (client_id, change, reason, slot_id, created_at) VALUES (?, -1, ?, ?, ?)")
+      .bind(slot.client_id, slot.attendance === "showed" ? "Session: " + fmtTime(slot.starts_at) : "No-show: " + fmtTime(slot.starts_at), slotId, Date.now()).run();
+  }
+}
+
 // ---------- admin API ----------
 function isAdmin(request, env) {
   const auth = request.headers.get("authorization") || "";
@@ -276,14 +293,20 @@ async function adminApi(request, env, path) {
     const settings = await getSettings(env);
     const leads = (await env.DB.prepare("SELECT * FROM leads ORDER BY needs_human DESC, last_msg_at DESC LIMIT 200").all()).results;
     const slots = (await env.DB.prepare(
-      `SELECT slots.*, leads.name, leads.phone, leads.channel FROM slots LEFT JOIN leads ON leads.id = slots.lead_id
+      `SELECT slots.*, COALESCE(clients.name, leads.name) AS name, COALESCE(clients.phone, leads.phone) AS phone,
+              COALESCE(leads.channel, 'walk-in') AS channel
+       FROM slots LEFT JOIN leads ON leads.id = slots.lead_id LEFT JOIN clients ON clients.id = slots.client_id
        WHERE slots.starts_at > ? ORDER BY slots.starts_at LIMIT 300`
     ).bind(now - 14 * 24 * HOUR).all()).results.map((x) => ({ ...x, time: fmtTime(x.starts_at) }));
     const checks = {
       openai_key: !!env.OPENAI_API_KEY, fb_page_token: !!env.FB_PAGE_TOKEN,
       fb_verify_token: !!env.FB_VERIFY_TOKEN, fb_app_secret: !!env.FB_APP_SECRET,
     };
-    return json({ settings, leads, slots, checks, now });
+    const clients = (await env.DB.prepare(
+      `SELECT clients.*, COALESCE((SELECT SUM(change) FROM credit_ledger WHERE client_id = clients.id), 0) AS credits
+       FROM clients ORDER BY name LIMIT 500`).all()).results;
+    const packages = (await env.DB.prepare("SELECT * FROM packages WHERE active = 1 ORDER BY sessions").all()).results;
+    return json({ settings, leads, slots, clients, packages, checks, now });
   }
   if (path === "/api/admin/settings") {
     const stmts = Object.keys(DEFAULT_SETTINGS).filter((k) => k in body).map((k) =>
@@ -301,16 +324,18 @@ async function adminApi(request, env, path) {
     return json({ ok: true, added: weeks });
   }
   if (path === "/api/admin/slots/delete") {
-    await env.DB.prepare("DELETE FROM slots WHERE id = ? AND lead_id IS NULL").bind(body.id).run();
+    await env.DB.prepare("DELETE FROM slots WHERE id = ? AND lead_id IS NULL AND client_id IS NULL").bind(body.id).run();
     return json({ ok: true });
   }
   if (path === "/api/admin/slots/attendance") {
     const v = ["showed", "no_show"].includes(body.attendance) ? body.attendance : null;
     await env.DB.prepare("UPDATE slots SET attendance = ? WHERE id = ?").bind(v, body.id).run();
+    await chargeSlot(env, body.id);
     return json({ ok: true });
   }
   if (path === "/api/admin/slots/cancel") {
-    await env.DB.prepare("UPDATE slots SET lead_id = NULL, attendance = NULL, reminded_24 = 0, reminded_2 = 0, remind_failed = 0 WHERE id = ?").bind(body.id).run();
+    await env.DB.prepare("UPDATE slots SET lead_id = NULL, client_id = NULL, attendance = NULL, reminded_24 = 0, reminded_2 = 0, remind_failed = 0 WHERE id = ?").bind(body.id).run();
+    await env.DB.prepare("DELETE FROM credit_ledger WHERE slot_id = ?").bind(body.id).run();
     return json({ ok: true });
   }
   if (path === "/api/admin/lead") {
@@ -333,6 +358,61 @@ async function adminApi(request, env, path) {
     await env.DB.prepare("UPDATE leads SET needs_human = ?, handoff_reason = CASE WHEN ? = 0 THEN NULL ELSE handoff_reason END WHERE id = ?")
       .bind(body.bot_on ? 0 : 1, body.bot_on ? 0 : 1, body.id).run();
     return json({ ok: true });
+  }
+  // ----- v2: clients, packages, credits -----
+  if (path === "/api/admin/clients/save") {
+    const name = String(body.name || "").trim();
+    if (!name) return json({ error: "Kailangan ng pangalan" }, 400);
+    if (body.id) {
+      await env.DB.prepare("UPDATE clients SET name = ?, phone = ?, email = ?, notes = ? WHERE id = ?")
+        .bind(name, body.phone || null, body.email || null, body.notes || null, body.id).run();
+      return json({ ok: true, id: body.id });
+    }
+    const r = await env.DB.prepare("INSERT INTO clients (name, phone, email, notes, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(name, body.phone || null, body.email || null, body.notes || null, now).run();
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  if (path === "/api/admin/clients/get") {
+    const client = await env.DB.prepare("SELECT * FROM clients WHERE id = ?").bind(body.id).first();
+    if (!client) return json({ error: "not found" }, 404);
+    const ledger = (await env.DB.prepare(
+      "SELECT credit_ledger.*, packages.name AS package_name, packages.valid_days FROM credit_ledger LEFT JOIN packages ON packages.id = credit_ledger.package_id WHERE client_id = ? ORDER BY credit_ledger.id DESC"
+    ).bind(body.id).all()).results;
+    const bookings = (await env.DB.prepare("SELECT id, starts_at, attendance FROM slots WHERE client_id = ? ORDER BY starts_at DESC LIMIT 100")
+      .bind(body.id).all()).results.map((x) => ({ ...x, time: fmtTime(x.starts_at) }));
+    const credits = ledger.reduce((a, l) => a + l.change, 0);
+    return json({ client, ledger, bookings, credits });
+  }
+  if (path === "/api/admin/clients/buy") {
+    const pkg = await env.DB.prepare("SELECT * FROM packages WHERE id = ?").bind(body.package_id).first();
+    if (!pkg) return json({ error: "Walang package" }, 400);
+    const paid = body.amount_paid === "" || body.amount_paid == null ? pkg.price : parseInt(body.amount_paid, 10) || 0;
+    await env.DB.prepare("INSERT INTO credit_ledger (client_id, change, reason, package_id, amount_paid, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(body.client_id, pkg.sessions, "Bumili: " + pkg.name, pkg.id, paid, now).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/clients/adjust") {
+    const change = parseInt(body.change, 10);
+    if (!change) return json({ error: "Lagyan ng bilang (hal. 1 o -1)" }, 400);
+    await env.DB.prepare("INSERT INTO credit_ledger (client_id, change, reason, created_at) VALUES (?, ?, ?, ?)")
+      .bind(body.client_id, change, body.reason || "Manual adjustment", now).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/packages/save") {
+    const sessions = parseInt(body.sessions, 10), price = parseInt(body.price, 10);
+    if (!body.name || !(sessions > 0) || !(price >= 0)) return json({ error: "Kulang ang detalye" }, 400);
+    await env.DB.prepare("INSERT INTO packages (name, sessions, price, valid_days) VALUES (?, ?, ?, ?)")
+      .bind(String(body.name), sessions, price, parseInt(body.valid_days, 10) || null).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/packages/delete") {
+    await env.DB.prepare("UPDATE packages SET active = 0 WHERE id = ?").bind(body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/slots/book") {
+    const r = await env.DB.prepare("UPDATE slots SET client_id = ? WHERE id = ? AND lead_id IS NULL AND client_id IS NULL")
+      .bind(body.client_id, body.slot_id).run();
+    return r.meta.changes ? json({ ok: true }) : json({ error: "May naka-book na sa slot na ito" }, 409);
   }
   if (path === "/api/admin/run-reminders") {
     return json({ ok: true, sent: await sendReminders(env) });

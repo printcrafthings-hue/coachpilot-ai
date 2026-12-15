@@ -21,3 +21,24 @@ CREATE TABLE IF NOT EXISTS slots (
   reminded_24 INTEGER DEFAULT 0, reminded_2 INTEGER DEFAULT 0, remind_failed INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_slots_time ON slots(starts_at);
+-- v2: clients, packages, credits
+CREATE TABLE IF NOT EXISTS clients (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  lead_id INTEGER UNIQUE,           -- set when the client came from a chat
+  name TEXT NOT NULL, phone TEXT, email TEXT, notes TEXT,
+  created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS packages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL, sessions INTEGER NOT NULL, price INTEGER NOT NULL, valid_days INTEGER,
+  active INTEGER DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS credit_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER NOT NULL,
+  change INTEGER NOT NULL,          -- +sessions when a package is bought, -1 per attended/no-show session
+  reason TEXT, package_id INTEGER, amount_paid INTEGER, slot_id INTEGER,
+  created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_client ON credit_ledger(client_id);
+ALTER TABLE slots ADD COLUMN client_id INTEGER;

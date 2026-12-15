@@ -18,12 +18,12 @@ label{font-size:13px;color:#555;display:block;margin:10px 0 4px}.tag{font-size:1
 export const ADMIN_HTML = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dashboard</title><style>${STYLE}</style></head><body>
 <header><h1 id="title">Dashboard</h1><nav id="nav" hidden>
-<button data-t="leads" class="on">Leads</button><button data-t="bookings">Bookings</button><button data-t="slots">Open slots</button><button data-t="settings">Settings</button>
+<button data-t="leads" class="on">Leads</button><button data-t="bookings">Bookings</button><button data-t="clients">Clients</button><button data-t="slots">Open slots</button><button data-t="settings">Settings</button>
 </nav></header>
 <main>
 <div id="login" class="card"><label>Password</label><input id="pw" type="password"><br><br><button class="b" id="loginBtn">Log in</button> <span id="loginErr" class="muted"></span></div>
 <div id="app" hidden>
- <section id="t-leads"></section><section id="t-bookings" hidden></section><section id="t-slots" hidden></section><section id="t-settings" hidden></section>
+ <section id="t-leads"></section><section id="t-bookings" hidden></section><section id="t-clients" hidden></section><section id="t-slots" hidden></section><section id="t-settings" hidden></section>
 </div>
 </main>
 <script>
@@ -46,7 +46,8 @@ async function enableNotif(){if(!window.Notification){alert('Hindi suportado ng 
 async function load(){S=await api('state');notifyNew();document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;document.getElementById('nav').hidden=false;
  document.getElementById('title').textContent=S.settings.studio_name+' · Dashboard';render()}
 function render(){const L=S.leads,need=L.filter(l=>l.needs_human).length;document.title=(need?'('+need+') ':'')+'Dashboard';
- const booked=S.slots.filter(x=>x.lead_id),open=S.slots.filter(x=>!x.lead_id&&x.starts_at>S.now);
+ const booked=S.slots.filter(x=>x.lead_id||x.client_id),open=S.slots.filter(x=>!x.lead_id&&!x.client_id&&x.starts_at>S.now);
+ const clientOpts='<option value="">Pumili ng client</option>'+S.clients.map(c=>'<option value="'+c.id+'">'+esc(c.name)+' ('+c.credits+' credits)</option>').join('');
  const past=booked.filter(x=>x.starts_at<S.now),shows=past.filter(x=>x.attendance==='showed').length,ns=past.filter(x=>x.attendance==='no_show').length;
  document.getElementById('t-leads').innerHTML=
  '<div class="card"><b>'+L.length+'</b> leads · <b>'+booked.length+'</b> bookings · <b>'+need+'</b> kailangan ka · sumipot '+shows+' / no-show '+ns+'</div>'+
@@ -66,7 +67,12 @@ function render(){const L=S.leads,need=L.filter(l=>l.needs_human).length;documen
  document.getElementById('t-slots').innerHTML='<div class="card"><b>Magdagdag ng open slot</b> <span class="muted">(oras sa Manila)</span><div class="row"><div><label>Petsa at oras</label><input id="slotAt" type="datetime-local"></div>'+
  '<div><label>Ulitin linggo-linggo</label><select id="slotWeeks"><option value="1">Isang beses</option><option value="4">4 na linggo</option><option value="8">8 na linggo</option><option value="12">12 na linggo</option></select></div>'+
  '<div><button class="b" onclick="addSlot()">Add</button></div></div></div><div class="card"><table><tr><th>Bukas na slots ('+open.length+')</th><th></th></tr>'+
- open.map(x=>'<tr><td>'+esc(x.time)+'</td><td><button class="s" onclick="delSlot('+x.id+')">Tanggalin</button></td></tr>').join('')+'</table></div>';
+ open.map(x=>'<tr><td>'+esc(x.time)+'</td><td><select id="bk'+x.id+'" style="width:auto">'+clientOpts+'</select> <button class="s" onclick="bookSlot('+x.id+')">Book</button> <button class="s" onclick="delSlot('+x.id+')">Tanggalin</button></td></tr>').join('')+'</table></div>';
+ const pkgOpts=S.packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+' · '+p.sessions+' sessions · ₱'+p.price.toLocaleString()+'</option>').join('');
+ document.getElementById('t-clients').innerHTML='<div class="card"><b>Bagong client</b><div class="row"><div><label>Pangalan</label><input id="nc_name"></div><div><label>Number</label><input id="nc_phone"></div><div style="flex:0"><button class="b" onclick="newClient()">Add</button></div></div></div>'+
+ '<div class="card"><table><tr><th>Client</th><th>Credits</th><th></th></tr>'+S.clients.map(c=>'<tr><td>'+esc(c.name)+'<br><span class="muted">'+esc(c.phone||'')+'</span></td><td>'+(c.credits>0?'<span class="tag green">'+c.credits+'</span>':'<span class="tag red">'+c.credits+'</span>')+'</td><td><button class="s" onclick="showClient('+c.id+')">Buksan</button></td></tr>').join('')+'</table>'+(S.clients.length?'':'<p class="muted">Wala pang client. Automatic na nagiging client ang nagbu-book sa chat.</p>')+'</div><div id="clientBox"></div>'+
+ '<div class="card"><b>Packages</b><table><tr><th>Package</th><th>Sessions</th><th>Presyo</th><th>Valid</th><th></th></tr>'+S.packages.map(p=>'<tr><td>'+esc(p.name)+'</td><td>'+p.sessions+'</td><td>₱'+p.price.toLocaleString()+'</td><td>'+(p.valid_days?p.valid_days+' araw':'—')+'</td><td><button class="s" onclick="delPkg('+p.id+')">Tanggalin</button></td></tr>').join('')+'</table>'+
+ '<div class="row"><div><label>Pangalan ng package</label><input id="np_name" placeholder="hal. 10 Sessions"></div><div><label>Ilang sessions</label><input id="np_sessions" type="number" min="1"></div><div><label>Presyo (₱)</label><input id="np_price" type="number" min="0"></div><div><label>Valid ilang araw (optional)</label><input id="np_days" type="number" min="1"></div><div style="flex:0"><button class="b" onclick="newPkg()">Add</button></div></div></div>';
  const st=S.settings,c=S.checks,ok=v=>v?'<span class="tag green">set</span>':'<span class="tag red">wala pa</span>';
  document.getElementById('t-settings').innerHTML='<div class="card"><label>Pangalan ng studio</label><input id="s_name" value="'+esc(st.studio_name)+'">'+
  '<label>Studio info at FAQ (dito kumukuha ng sagot ang bot: presyo, schedule, location)</label><textarea id="s_info">'+esc(st.studio_info)+'</textarea>'+
@@ -77,13 +83,31 @@ function render(){const L=S.leads,need=L.filter(l=>l.needs_human).length;documen
  '<button class="b" onclick="saveSettings()">Save</button> <span id="saved" class="muted"></span></div>'+
  '<div class="card"><b>Secrets</b> <span class="muted">(sine-set sa Cloudflare, hindi dito)</span><br>OpenAI key '+ok(c.openai_key)+' · FB Page token '+ok(c.fb_page_token)+' · FB verify token '+ok(c.fb_verify_token)+' · FB app secret '+ok(c.fb_app_secret)+
  '<p class="muted">Messenger webhook URL: '+esc(location.origin)+'/webhook · Test chat: <a href="/chat" target="_blank">'+esc(location.origin)+'/chat</a></p><button class="s" onclick="logout()">Log out</button></div>';
- document.getElementById('s_web').value=st.web_chat_enabled;if(openLead)showLead(openLead)}
+ document.getElementById('s_web').value=st.web_chat_enabled;if(openLead)showLead(openLead);if(openClient)showClient(openClient)}
 async function showLead(id){openLead=id;const d=await api('lead',{id});const l=d.lead;
  document.getElementById('leadBox').innerHTML='<div class="card"><b>'+esc(l.name||'Lead #'+l.id)+'</b> <span class="muted">'+esc(l.phone||'')+'</span> '+
  (l.needs_human?'<button class="s" onclick="botOn('+id+',true)">Ibalik sa bot</button>':'<button class="s" onclick="botOn('+id+',false)">Ako na sasagot</button>')+
  '<div style="margin-top:10px">'+d.messages.map(m=>'<div class="msg '+esc(m.role)+'">'+esc(m.content)+'</div>').join('')+'</div>'+
  '<div class="row" style="margin-top:8px"><div><input id="replyText" placeholder="Sagot mo bilang coach"></div><div style="flex:0"><button class="b" onclick="reply('+id+')">Send</button></div></div></div>';
  document.getElementById('leadBox').scrollIntoView({block:'nearest'})}
+let openClient=null;
+async function showClient(id){openClient=id;const d=await api('clients/get',{id});const c=d.client;
+ const pk=S.packages.map(p=>'<option value="'+p.id+'" data-price="'+p.price+'">'+esc(p.name)+' · '+p.sessions+' sessions · ₱'+p.price.toLocaleString()+'</option>').join('');
+ document.getElementById('clientBox').innerHTML='<div class="card" style="border-left:4px solid #22c55e"><b>'+esc(c.name)+'</b> · Credits: <b>'+d.credits+'</b>'+
+ '<div class="row"><div><label>Pangalan</label><input id="ec_name" value="'+esc(c.name)+'"></div><div><label>Number</label><input id="ec_phone" value="'+esc(c.phone||'')+'"></div><div><label>Email</label><input id="ec_email" value="'+esc(c.email||'')+'"></div></div>'+
+ '<label>Notes (goal, injuries, atbp.)</label><textarea id="ec_notes" style="min-height:70px">'+esc(c.notes||'')+'</textarea><br><button class="s" onclick="saveClient('+c.id+')">Save details</button>'+
+ '<div class="row" style="margin-top:12px"><div><label>Magbenta ng package</label><select id="bp_pkg">'+(pk||'<option value="">Gumawa muna ng package sa ibaba</option>')+'</select></div><div><label>Binayad (₱, blank = buong presyo)</label><input id="bp_paid" type="number" min="0"></div><div style="flex:0"><button class="b" onclick="buyPkg('+c.id+')">Bentahan</button></div></div>'+
+ '<div class="row"><div><label>Dagdag/bawas na credits (hal. 1 o -1)</label><input id="adj_n" type="number"></div><div><label>Dahilan</label><input id="adj_r"></div><div style="flex:0"><button class="s" onclick="adjust('+c.id+')">Save</button></div></div>'+
+ '<label>Credit history</label><table>'+d.ledger.map(l=>'<tr><td class="muted">'+new Date(l.created_at).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'})+'</td><td>'+esc(l.reason||'')+(l.amount_paid!=null?' · ₱'+Number(l.amount_paid).toLocaleString():'')+(l.package_id&&l.valid_days?' · valid hanggang '+new Date(l.created_at+l.valid_days*864e5).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'}):'')+'</td><td><b>'+(l.change>0?'+':'')+l.change+'</b></td></tr>').join('')+'</table>'+
+ '<label>Bookings</label><table>'+d.bookings.map(b=>'<tr><td>'+esc(b.time)+'</td><td>'+(b.attendance==='showed'?'Sumipot':b.attendance==='no_show'?'No-show':'')+'</td></tr>').join('')+'</table></div>';
+ document.getElementById('clientBox').scrollIntoView({block:'nearest'})}
+async function newClient(){const n=nc_name.value.trim();if(!n)return;const r=await api('clients/save',{name:n,phone:nc_phone.value});openClient=r.id;await load()}
+async function saveClient(id){const r=await api('clients/save',{id,name:ec_name.value,phone:ec_phone.value,email:ec_email.value,notes:ec_notes.value});if(r.error)alert(r.error);await load()}
+async function buyPkg(id){if(!bp_pkg.value)return;const r=await api('clients/buy',{client_id:id,package_id:bp_pkg.value,amount_paid:bp_paid.value});if(r.error)alert(r.error);await load()}
+async function adjust(id){const r=await api('clients/adjust',{client_id:id,change:adj_n.value,reason:adj_r.value});if(r.error)alert(r.error);await load()}
+async function newPkg(){const r=await api('packages/save',{name:np_name.value,sessions:np_sessions.value,price:np_price.value,valid_days:np_days.value});if(r.error)alert(r.error);await load()}
+async function delPkg(id){if(confirm('Tanggalin ang package? Hindi maaapektuhan ang nabiling credits.')){await api('packages/delete',{id});await load()}}
+async function bookSlot(id){const v=document.getElementById('bk'+id).value;if(!v)return;const r=await api('slots/book',{slot_id:id,client_id:v});if(r.error)alert(r.error);await load()}
 async function reply(id){const t=document.getElementById('replyText').value.trim();if(!t)return;const r=await api('lead/reply',{id,text:t});if(r.error)alert(r.error);await load()}
 async function botOn(id,on){await api('lead/bot',{id,bot_on:on});await load()}
 async function att(id,a){await api('slots/attendance',{id,attendance:a});await load()}
