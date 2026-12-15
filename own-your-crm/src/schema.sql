@@ -74,3 +74,32 @@ CREATE TABLE IF NOT EXISTS content_items (
   status TEXT DEFAULT 'draft',      -- 'draft' or 'approved'
   created_at INTEGER, updated_at INTEGER
 );
+-- v3 (from Toothful CRM): lead pipeline, bot mode, client profile + health screening, check-ins, inventory
+ALTER TABLE leads ADD COLUMN stage TEXT DEFAULT 'new';      -- new | contacted | booked | showed | lost
+ALTER TABLE leads ADD COLUMN source TEXT;                   -- e.g. Walk-in, Referral, IG (manual leads)
+ALTER TABLE leads ADD COLUMN notes TEXT;
+ALTER TABLE leads ADD COLUMN draft_text TEXT;               -- bot reply waiting for the coach (Draft mode)
+ALTER TABLE leads ADD COLUMN paused_until INTEGER;          -- coach replied: bot is quiet until this time (epoch ms)
+ALTER TABLE clients ADD COLUMN birthday TEXT;               -- YYYY-MM-DD
+ALTER TABLE clients ADD COLUMN sex TEXT;
+ALTER TABLE clients ADD COLUMN emergency_contact TEXT;
+ALTER TABLE clients ADD COLUMN source TEXT;
+ALTER TABLE clients ADD COLUMN status TEXT DEFAULT 'active'; -- active | inactive
+ALTER TABLE clients ADD COLUMN consent INTEGER DEFAULT 0;    -- privacy consent (RA 10173)
+ALTER TABLE clients ADD COLUMN injuries TEXT;
+ALTER TABLE clients ADD COLUMN conditions TEXT;
+ALTER TABLE clients ADD COLUMN medications TEXT;
+ALTER TABLE clients ADD COLUMN alert TEXT;                   -- shown in red on the profile
+ALTER TABLE clients ADD COLUMN next_checkin TEXT;            -- YYYY-MM-DD Manila; "check-in due" when reached
+CREATE TABLE IF NOT EXISTS checkins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER NOT NULL, day TEXT NOT NULL,             -- YYYY-MM-DD Manila
+  weight REAL, body_fat REAL, waist REAL, notes TEXT, created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_checkins_client ON checkins(client_id, day);
+CREATE TABLE IF NOT EXISTS inventory (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL, category TEXT, qty REAL NOT NULL DEFAULT 0, reorder_level REAL NOT NULL DEFAULT 0,
+  expiry TEXT,                                               -- YYYY-MM-DD, optional
+  archived INTEGER DEFAULT 0, created_at INTEGER
+);

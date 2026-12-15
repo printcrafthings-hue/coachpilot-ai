@@ -19,7 +19,17 @@ What it does:
 10. **Sales (POS):** record ng benta (Cash, GCash, Maya, Card, Bank transfer) at totals kada araw at buwan. Walang online payment gateway.
 11. **Content** (galing sa CoachCreator AI): brand profile, AI 30-day content plan, AI reel script (hook, script, caption, CTA), Approve at Copy.
 
-Lahat ng oras ay Manila time.
+**v3 (galing sa Toothful CRM, ginawang pang-fitness):**
+
+12. **Today tab:** sessions ngayon at to-do (kailangan ka, draft ng bot, bagong leads, check-in due, paubos o mag-e-expire na stock).
+13. **Lead pipeline:** New, Contacted, Booked, Sumipot, Lost. Automatic: booking = Booked, sumipot = Sumipot, sagot ng coach = Contacted. Puwedeng mag-add ng walk-in/referral na lead.
+14. **Client profile at health screening:** birthday, sex, emergency contact, source, Active/Inactive, privacy consent, injuries, conditions, gamot, red alert.
+15. **Progress check-ins:** timbang, body fat %, waist, notes at next check-in date.
+16. **Bot mode** sa Settings: Auto, Draft (ikaw ang magse-send) o Off. Kapag sumagot ang coach, tahimik ang bot nang 24 oras.
+17. **Inventory:** stock, alert level at expiry.
+18. **CSV import** ng clients (name, phone, email, notes).
+19. **Install sa phone:** buksan ang /admin sa phone, tapos Add to Home Screen.
+
 
 ## Files
 

@@ -1,7 +1,7 @@
 // Own your CRM v1: Messenger AI front desk + booking + reminders + simple dashboard.
 // One Cloudflare Worker + one D1 database, deployed to each client's own Cloudflare account.
 import SCHEMA from "./schema.sql";
-import { ADMIN_HTML, CHAT_HTML } from "./pages.js";
+import { ADMIN_HTML, CHAT_HTML, ICON_SVG } from "./pages.js";
 
 const TZ = "Asia/Manila";
 const TZ_OFFSET_MS = 8 * 3600 * 1000; // Manila has no daylight saving
@@ -24,7 +24,12 @@ const DEFAULT_SETTINGS = {
   brand_audience: "",
   brand_voice: "",
   brand_offer: "",
+  bot_mode: "auto", // auto = bot replies, draft = coach approves each reply, off = coach replies
 };
+const STAGES = ["new", "contacted", "booked", "showed", "lost"];
+const manilaDay = (ms = Date.now()) => new Date(ms + TZ_OFFSET_MS).toISOString().slice(0, 10);
+const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
+const num = (v) => (v === "" || v == null || isNaN(parseFloat(v)) ? null : parseFloat(v));
 
 // ---------- helpers ----------
 const json = (data, status = 200) =>
@@ -154,7 +159,7 @@ async function runTool(env, lead, name, args) {
     const r = await env.DB.prepare("UPDATE slots SET lead_id = ? WHERE id = ? AND lead_id IS NULL AND client_id IS NULL AND starts_at > ?")
       .bind(lead.id, args.slot_id, now).run();
     if (!r.meta.changes) return { ok: false, error: "Slot is no longer available." };
-    await env.DB.prepare("UPDATE leads SET name = ?, phone = ? WHERE id = ?").bind(args.name, args.phone, lead.id).run();
+    await env.DB.prepare("UPDATE leads SET name = ?, phone = ?, stage = 'booked' WHERE id = ?").bind(args.name, args.phone, lead.id).run();
     await env.DB.prepare("INSERT INTO clients (lead_id, name, phone, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(lead_id) DO UPDATE SET phone = COALESCE(clients.phone, excluded.phone)")
       .bind(lead.id, args.name, args.phone, now).run();
     await env.DB.prepare("UPDATE slots SET client_id = (SELECT id FROM clients WHERE lead_id = ?) WHERE id = ?").bind(lead.id, args.slot_id).run();
@@ -173,8 +178,14 @@ async function botReply(env, lead, text) {
   await addMessage(env, lead.id, "user", text);
   lead = await env.DB.prepare("SELECT * FROM leads WHERE id = ?").bind(lead.id).first();
   if (lead.needs_human) return null; // coach is handling this chat
+  if (lead.paused_until && lead.paused_until > Date.now()) return null; // coach replied in the last 24h
 
   const s = await getSettings(env);
+  if (s.bot_mode === "off") {
+    await env.DB.prepare("UPDATE leads SET needs_human = 1, handoff_reason = ? WHERE id = ?").bind("Bot naka-Off", lead.id).run();
+    return null;
+  }
+  const draft = s.bot_mode === "draft";
   const now = Date.now();
   const { results: open } = await env.DB.prepare(
     "SELECT id, starts_at FROM slots WHERE lead_id IS NULL AND client_id IS NULL AND starts_at > ? AND starts_at < ? ORDER BY starts_at LIMIT 30"
@@ -190,7 +201,9 @@ async function botReply(env, lead, text) {
     `You are the friendly front desk of ${s.studio_name}, a fitness studio in the Philippines.`,
     "Reply in the same language the person uses (English, Tagalog or Taglish). Keep replies short (1-3 sentences), warm, no markdown.",
     "Only use facts from STUDIO INFO. Never invent prices, schedules or promos. If you don't know, call handoff_to_coach and tell them the coach will reply soon.",
-    "Goal: book a trial/session. To book you need: their name, mobile number, and one slot from OPEN SLOTS. Then call book_slot and confirm the day and time.",
+    draft
+      ? "Goal: help them pick a slot from OPEN SLOTS and get their name and mobile number. You cannot book: say the coach will confirm the booking."
+      : "Goal: book a trial/session. To book you need: their name, mobile number, and one slot from OPEN SLOTS. Then call book_slot and confirm the day and time.",
     "For injuries or medical questions, reschedule/cancel requests, complaints, or if they ask for a person: call handoff_to_coach.",
     `Current time: ${fmtTime(now)} (Manila).`,
     `STUDIO INFO:\n${s.studio_info}`,
@@ -203,24 +216,29 @@ async function botReply(env, lead, text) {
 
   let reply;
   try {
-    reply = await callOpenAI(env, s, lead, messages);
+    reply = await callOpenAI(env, s, lead, messages, draft ? TOOLS.filter((t) => t.function.name !== "book_slot") : TOOLS);
   } catch (e) {
     console.log("openai error", String(e));
     reply = "Salamat sa message! Babalikan ka ng coach namin sa lalong madaling panahon. 🙏";
     await env.DB.prepare("UPDATE leads SET needs_human = 1, handoff_reason = ? WHERE id = ?").bind("Bot error: " + String(e).slice(0, 200), lead.id).run();
   }
+  if (draft) {
+    // Draft mode: nothing goes out until the coach presses "Send draft"
+    await env.DB.prepare("UPDATE leads SET draft_text = ? WHERE id = ?").bind(reply, lead.id).run();
+    return null;
+  }
   await addMessage(env, lead.id, "assistant", reply);
   return reply;
 }
 
-async function callOpenAI(env, s, lead, messages) {
+async function callOpenAI(env, s, lead, messages, tools = TOOLS) {
   if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY not set");
   const base = env.OPENAI_BASE_URL || "https://api.openai.com/v1";
   for (let i = 0; i < 4; i++) {
     const res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
-      body: JSON.stringify({ model: s.openai_model, messages, tools: TOOLS }),
+      body: JSON.stringify({ model: s.openai_model, messages, tools }),
     });
     if (!res.ok) throw new Error(`OpenAI ${res.status}: ${(await res.text()).slice(0, 300)}`);
     const msg = (await res.json()).choices[0].message;
@@ -347,7 +365,7 @@ async function adminApi(request, env, path) {
 
   if (path === "/api/admin/state") {
     const settings = await getSettings(env);
-    const leads = (await env.DB.prepare("SELECT * FROM leads ORDER BY needs_human DESC, last_msg_at DESC LIMIT 200").all()).results;
+    const leads = (await env.DB.prepare("SELECT * FROM leads ORDER BY needs_human DESC, (draft_text IS NOT NULL) DESC, last_msg_at DESC LIMIT 200").all()).results;
     const slots = (await env.DB.prepare(
       `SELECT slots.*, COALESCE(clients.name, leads.name) AS name, COALESCE(clients.phone, leads.phone) AS phone,
               COALESCE(leads.channel, 'walk-in') AS channel
@@ -362,7 +380,8 @@ async function adminApi(request, env, path) {
       `SELECT clients.*, COALESCE((SELECT SUM(change) FROM credit_ledger WHERE client_id = clients.id), 0) AS credits
        FROM clients ORDER BY name LIMIT 500`).all()).results;
     const packages = (await env.DB.prepare("SELECT * FROM packages WHERE active = 1 ORDER BY sessions").all()).results;
-    return json({ settings, leads, slots, clients, packages, checks, now });
+    const inventory = (await env.DB.prepare("SELECT * FROM inventory WHERE archived = 0 ORDER BY name").all()).results;
+    return json({ settings, leads, slots, clients, packages, inventory, checks, now, today: manilaDay(now), soon: manilaDay(now + 30 * 24 * HOUR) });
   }
   if (path === "/api/admin/settings") {
     const stmts = Object.keys(DEFAULT_SETTINGS).filter((k) => k in body).map((k) =>
@@ -387,6 +406,7 @@ async function adminApi(request, env, path) {
     const v = ["showed", "no_show"].includes(body.attendance) ? body.attendance : null;
     await env.DB.prepare("UPDATE slots SET attendance = ? WHERE id = ?").bind(v, body.id).run();
     await chargeSlot(env, body.id);
+    if (v === "showed") await env.DB.prepare("UPDATE leads SET stage = 'showed' WHERE id = (SELECT lead_id FROM slots WHERE id = ?) AND stage <> 'lost'").bind(body.id).run();
     return json({ ok: true });
   }
   if (path === "/api/admin/slots/cancel") {
@@ -407,12 +427,14 @@ async function adminApi(request, env, path) {
       if (!r.ok) return json({ error: r.error }, 502);
     }
     await addMessage(env, lead.id, "coach", body.text);
+    await env.DB.prepare("UPDATE leads SET paused_until = ?, draft_text = NULL, stage = CASE WHEN stage = 'new' THEN 'contacted' ELSE stage END WHERE id = ?")
+      .bind(now + 24 * HOUR, lead.id).run();
     return json({ ok: true });
   }
   if (path === "/api/admin/lead/bot") {
     // bot_on = true: hand the chat back to the bot
-    await env.DB.prepare("UPDATE leads SET needs_human = ?, handoff_reason = CASE WHEN ? = 0 THEN NULL ELSE handoff_reason END WHERE id = ?")
-      .bind(body.bot_on ? 0 : 1, body.bot_on ? 0 : 1, body.id).run();
+    await env.DB.prepare("UPDATE leads SET needs_human = ?, handoff_reason = CASE WHEN ? = 0 THEN NULL ELSE handoff_reason END, paused_until = CASE WHEN ? = 0 THEN NULL ELSE paused_until END WHERE id = ?")
+      .bind(body.bot_on ? 0 : 1, body.bot_on ? 0 : 1, body.bot_on ? 0 : 1, body.id).run();
     return json({ ok: true });
   }
   // ----- v2: clients, packages, credits -----
@@ -422,6 +444,15 @@ async function adminApi(request, env, path) {
     if (body.id) {
       await env.DB.prepare("UPDATE clients SET name = ?, phone = ?, email = ?, notes = ? WHERE id = ?")
         .bind(name, body.phone || null, body.email || null, body.notes || null, body.id).run();
+      if ("status" in body) {
+        const t = (k) => (body[k] ? String(body[k]).slice(0, 2000) : null);
+        await env.DB.prepare(
+          `UPDATE clients SET birthday = ?, sex = ?, emergency_contact = ?, source = ?, status = ?, consent = ?,
+             injuries = ?, conditions = ?, medications = ?, alert = ?, next_checkin = ? WHERE id = ?`
+        ).bind(isDay(body.birthday) ? body.birthday : null, t("sex"), t("emergency_contact"), t("source"),
+          body.status === "inactive" ? "inactive" : "active", body.consent ? 1 : 0,
+          t("injuries"), t("conditions"), t("medications"), t("alert"), isDay(body.next_checkin) ? body.next_checkin : null, body.id).run();
+      }
       return json({ ok: true, id: body.id });
     }
     const r = await env.DB.prepare("INSERT INTO clients (name, phone, email, notes, created_at) VALUES (?, ?, ?, ?, ?)")
@@ -442,7 +473,8 @@ async function adminApi(request, env, path) {
     const habitLogs = (await env.DB.prepare(
       "SELECT habit_logs.* FROM habit_logs JOIN habits ON habits.id = habit_logs.habit_id WHERE habits.client_id = ? AND habit_logs.day >= ?"
     ).bind(body.id, new Date(now - 35 * 24 * HOUR).toISOString().slice(0, 10)).all()).results;
-    return json({ client, ledger, bookings, credits, plans, habits, habitLogs });
+    const checkins = (await env.DB.prepare("SELECT * FROM checkins WHERE client_id = ? ORDER BY day DESC, id DESC LIMIT 100").bind(body.id).all()).results;
+    return json({ client, ledger, bookings, credits, plans, habits, habitLogs, checkins });
   }
   if (path === "/api/admin/clients/buy") {
     const pkg = await env.DB.prepare("SELECT * FROM packages WHERE id = ?").bind(body.package_id).first();
@@ -588,6 +620,84 @@ async function adminApi(request, env, path) {
     await env.DB.prepare("DELETE FROM content_items WHERE id = ?").bind(body.id).run();
     return json({ ok: true });
   }
+  // ----- v3 (from Toothful CRM): lead pipeline, drafts -----
+  if (path === "/api/admin/leads/add") {
+    const name = String(body.name || "").trim();
+    if (!name) return json({ error: "Kailangan ng pangalan" }, 400);
+    const r = await env.DB.prepare(
+      "INSERT INTO leads (channel, external_id, name, phone, source, notes, stage, created_at, last_msg_at) VALUES ('manual', ?, ?, ?, ?, ?, 'new', ?, ?)"
+    ).bind(crypto.randomUUID(), name, body.phone || null, body.source || null, body.notes || null, now, now).run();
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  if (path === "/api/admin/leads/update") {
+    if (!STAGES.includes(body.stage)) return json({ error: "bad stage" }, 400);
+    await env.DB.prepare("UPDATE leads SET stage = ?, notes = ? WHERE id = ?").bind(body.stage, body.notes ?? null, body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/lead/draft") {
+    const lead = await env.DB.prepare("SELECT * FROM leads WHERE id = ?").bind(body.id).first();
+    if (!lead || !lead.draft_text) return json({ error: "Walang draft" }, 400);
+    if (body.send) {
+      const text = String(body.text || lead.draft_text);
+      if (lead.channel === "messenger") {
+        const r = await sendMessenger(env, lead.external_id, text);
+        if (!r.ok) return json({ error: r.error }, 502);
+      }
+      await addMessage(env, lead.id, "assistant", text);
+    }
+    await env.DB.prepare("UPDATE leads SET draft_text = NULL WHERE id = ?").bind(lead.id).run();
+    return json({ ok: true });
+  }
+  // ----- v3: progress check-ins -----
+  if (path === "/api/admin/checkins/add") {
+    const day = isDay(body.day) ? body.day : manilaDay(now);
+    await env.DB.prepare("INSERT INTO checkins (client_id, day, weight, body_fat, waist, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(body.client_id, day, num(body.weight), num(body.body_fat), num(body.waist), body.notes || null, now).run();
+    if (isDay(body.next_checkin)) await env.DB.prepare("UPDATE clients SET next_checkin = ? WHERE id = ?").bind(body.next_checkin, body.client_id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/checkins/delete") {
+    await env.DB.prepare("DELETE FROM checkins WHERE id = ?").bind(body.id).run();
+    return json({ ok: true });
+  }
+  // ----- v3: CSV client import -----
+  if (path === "/api/admin/clients/import") {
+    const rows = Array.isArray(body.rows) ? body.rows.slice(0, 1000) : [];
+    const { results: have } = await env.DB.prepare("SELECT lower(name) AS n, COALESCE(phone, '') AS p FROM clients").all();
+    const seen = new Set(have.map((h) => h.n + "|" + h.p));
+    const stmts = [];
+    let skipped = 0;
+    for (const r of rows) {
+      const name = String(r.name || "").trim().slice(0, 200);
+      const phone = String(r.phone || "").trim().slice(0, 50);
+      const key = name.toLowerCase() + "|" + phone;
+      if (!name || seen.has(key)) { skipped++; continue; }
+      seen.add(key);
+      stmts.push(env.DB.prepare("INSERT INTO clients (name, phone, email, notes, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(name, phone || null, String(r.email || "").trim() || null, String(r.notes || "").trim() || null, now));
+    }
+    for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+    return json({ ok: true, added: stmts.length, skipped });
+  }
+  // ----- v3: inventory -----
+  if (path === "/api/admin/inventory/save") {
+    const name = String(body.name || "").trim();
+    if (!name) return json({ error: "Lagyan ng pangalan ng item" }, 400);
+    const vals = [name, body.category || null, num(body.reorder_level) ?? 0, isDay(body.expiry) ? body.expiry : null];
+    if (body.id) await env.DB.prepare("UPDATE inventory SET name = ?, category = ?, reorder_level = ?, expiry = ? WHERE id = ?").bind(...vals, body.id).run();
+    else await env.DB.prepare("INSERT INTO inventory (name, category, reorder_level, expiry, qty, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(...vals, num(body.qty) ?? 0, now).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/inventory/stock") {
+    const change = num(body.change);
+    if (!change) return json({ error: "Lagyan ng bilang (hal. 10 o -2)" }, 400);
+    await env.DB.prepare("UPDATE inventory SET qty = MAX(qty + ?, 0) WHERE id = ?").bind(change, body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/inventory/archive") {
+    await env.DB.prepare("UPDATE inventory SET archived = 1 WHERE id = ?").bind(body.id).run();
+    return json({ ok: true });
+  }
   if (path === "/api/admin/run-reminders") {
     return json({ ok: true, sent: await sendReminders(env) });
   }
@@ -603,6 +713,15 @@ export default {
 
     if (path === "/" ) return Response.redirect(url.origin + "/admin", 302);
     if (path === "/admin") return html(ADMIN_HTML);
+    if (path === "/manifest.webmanifest") {
+      const s = await getSettings(env);
+      return new Response(JSON.stringify({
+        name: s.studio_name + " CRM", short_name: s.studio_name.slice(0, 12), start_url: "/admin", display: "standalone",
+        background_color: "#111827", theme_color: "#111827",
+        icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }],
+      }), { headers: { "content-type": "application/manifest+json" } });
+    }
+    if (path === "/icon.svg") return new Response(ICON_SVG, { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" } });
     if (path.startsWith("/api/admin/")) return adminApi(request, env, path);
 
     // Messenger webhook
