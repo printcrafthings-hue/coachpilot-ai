@@ -414,7 +414,11 @@ async function adminApi(request, env, path) {
       .bind(body.id).all()).results.map((x) => ({ ...x, time: fmtTime(x.starts_at) }));
     const credits = ledger.reduce((a, l) => a + l.change, 0);
     const plans = (await env.DB.prepare("SELECT * FROM plans WHERE client_id = ? ORDER BY id DESC").bind(body.id).all()).results;
-    return json({ client, ledger, bookings, credits, plans });
+    const habits = (await env.DB.prepare("SELECT * FROM habits WHERE client_id = ? AND active = 1 ORDER BY id").bind(body.id).all()).results;
+    const habitLogs = (await env.DB.prepare(
+      "SELECT habit_logs.* FROM habit_logs JOIN habits ON habits.id = habit_logs.habit_id WHERE habits.client_id = ? AND habit_logs.day >= ?"
+    ).bind(body.id, new Date(now - 35 * 24 * HOUR).toISOString().slice(0, 10)).all()).results;
+    return json({ client, ledger, bookings, credits, plans, habits, habitLogs });
   }
   if (path === "/api/admin/clients/buy") {
     const pkg = await env.DB.prepare("SELECT * FROM packages WHERE id = ?").bind(body.package_id).first();
@@ -471,6 +475,23 @@ async function adminApi(request, env, path) {
   if (path === "/api/admin/plans/delete") {
     await env.DB.prepare("DELETE FROM plans WHERE id = ?").bind(body.id).run();
     return json({ ok: true });
+  }
+  // ----- v2: habits -----
+  if (path === "/api/admin/habits/add") {
+    const name = String(body.name || "").trim();
+    if (!name) return json({ error: "Lagyan ng habit" }, 400);
+    await env.DB.prepare("INSERT INTO habits (client_id, name, created_at) VALUES (?, ?, ?)").bind(body.client_id, name, now).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/habits/delete") {
+    await env.DB.prepare("UPDATE habits SET active = 0 WHERE id = ?").bind(body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/habits/toggle") {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(body.day || "")) return json({ error: "bad day" }, 400);
+    const r = await env.DB.prepare("DELETE FROM habit_logs WHERE habit_id = ? AND day = ?").bind(body.habit_id, body.day).run();
+    if (!r.meta.changes) await env.DB.prepare("INSERT INTO habit_logs (habit_id, day) VALUES (?, ?)").bind(body.habit_id, body.day).run();
+    return json({ ok: true, done: !r.meta.changes });
   }
   if (path === "/api/admin/run-reminders") {
     return json({ ok: true, sent: await sendReminders(env) });

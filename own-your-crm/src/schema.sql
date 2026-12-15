@@ -50,3 +50,12 @@ CREATE TABLE IF NOT EXISTS plans (
   title TEXT, content TEXT NOT NULL, created_at INTEGER, updated_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_plans_client ON plans(client_id, kind);
+-- v2: habits (coach ticks each day done)
+CREATE TABLE IF NOT EXISTS habits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER NOT NULL, name TEXT NOT NULL, active INTEGER DEFAULT 1, created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS habit_logs (
+  habit_id INTEGER NOT NULL, day TEXT NOT NULL,   -- 'YYYY-MM-DD' Manila date
+  PRIMARY KEY (habit_id, day)
+);

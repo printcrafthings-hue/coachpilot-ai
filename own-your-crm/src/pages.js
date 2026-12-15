@@ -112,8 +112,18 @@ async function showClient(id){openClient=id;const d=await api('clients/get',{id}
  '<div><label>Sex</label><select id="n_sex"><option>Female</option><option>Male</option></select></div>'+
  '<div><label>Age</label><input id="n_age" type="number"></div><div><label>Weight (kg)</label><input id="n_w" type="number"></div><div><label>Height (cm)</label><input id="n_h" type="number"></div></div>'+
  '<div class="row"><div><label>Activity</label><select id="n_act"><option>Sedentary (office)</option><option selected>Light (2-3x/week)</option><option>Active (4-5x/week)</option><option>Very active</option></select></div><div><label>Food preferences/allergies</label><input id="n_pref" placeholder="hal. walang pork, allergic sa shrimp"></div></div><br>'+
- '<button class="b" id="n_btn" onclick="genPlan('+c.id+',\\'nutrition\\')">Gumawa ng nutrition plan</button> <span class="muted" id="n_msg"></span>'+plansHtml(d.plans,'nutrition')+'</div>';
+ '<button class="b" id="n_btn" onclick="genPlan('+c.id+',\\'nutrition\\')">Gumawa ng nutrition plan</button> <span class="muted" id="n_msg"></span>'+plansHtml(d.plans,'nutrition')+'</div>'+habitsHtml(c.id,d.habits,d.habitLogs);
  document.getElementById('clientBox').scrollIntoView({block:'nearest'})}
+function habitsHtml(cid,habits,logs){const done=new Set(logs.map(l=>l.habit_id+'|'+l.day)),days=[];
+ for(let i=6;i>=0;i--){const d=new Date(Date.now()-i*864e5);days.push({key:d.toLocaleDateString('en-CA',{timeZone:'Asia/Manila'}),label:d.toLocaleDateString('en-PH',{timeZone:'Asia/Manila',weekday:'short',day:'numeric'})})}
+ return '<div class="card"><b>Habits</b> <span class="muted">(i-click ang araw kapag nagawa ng client)</span><table><tr><th>Habit</th>'+days.map(d=>'<th style="text-align:center">'+esc(d.label)+'</th>').join('')+'<th>7 araw</th><th></th></tr>'+
+ habits.map(h=>{const n=days.filter(d=>done.has(h.id+'|'+d.key)).length;return '<tr><td>'+esc(h.name)+'</td>'+days.map(d=>{const on=done.has(h.id+'|'+d.key);
+  return '<td style="text-align:center"><button class="s" style="min-width:34px;'+(on?'background:#22c55e;color:#fff':'')+'" onclick="toggleHabit('+h.id+',\\''+d.key+'\\')">'+(on?'✓':'·')+'</button></td>'}).join('')+
+  '<td><b>'+n+'/7</b></td><td><button class="s" onclick="delHabit('+h.id+')">Tanggalin</button></td></tr>'}).join('')+'</table>'+
+ '<div class="row"><div><label>Bagong habit</label><input id="h_name" placeholder="hal. 8,000 steps, 2L tubig, 7 oras tulog"></div><div style="flex:0"><button class="b" onclick="addHabit('+cid+')">Add</button></div></div></div>'}
+async function addHabit(id){const n=h_name.value.trim();if(!n)return;await api('habits/add',{client_id:id,name:n});showClient(id)}
+async function delHabit(id){if(confirm('Tanggalin ang habit?')){await api('habits/delete',{id});showClient(openClient)}}
+async function toggleHabit(id,day){await api('habits/toggle',{habit_id:id,day});showClient(openClient)}
 function plansHtml(plans,kind){return plans.filter(p=>p.kind===kind).map(p=>'<div style="margin-top:12px;border-top:1px solid #eee;padding-top:8px"><b>'+esc(p.title||'')+'</b> <span class="muted">'+new Date(p.created_at).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'})+'</span>'+
  '<textarea id="plan'+p.id+'" style="min-height:260px;font-family:ui-monospace,monospace;font-size:13px">'+esc(p.content)+'</textarea>'+
  '<button class="s" onclick="savePlan('+p.id+')">Save</button><button class="s" onclick="printPlan('+p.id+')">Print / PDF</button><button class="s" onclick="delPlan('+p.id+')">Tanggalin</button></div>').join('')}
