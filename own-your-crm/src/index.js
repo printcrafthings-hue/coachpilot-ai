@@ -1,0 +1,392 @@
+// Own your CRM v1: Messenger AI front desk + booking + reminders + simple dashboard.
+// One Cloudflare Worker + one D1 database, deployed to each client's own Cloudflare account.
+import SCHEMA from "./schema.sql";
+import { ADMIN_HTML, CHAT_HTML } from "./pages.js";
+
+const TZ = "Asia/Manila";
+const TZ_OFFSET_MS = 8 * 3600 * 1000; // Manila has no daylight saving
+const HOUR = 3600 * 1000;
+
+const DEFAULT_SETTINGS = {
+  studio_name: "Demo Fitness Studio",
+  studio_info:
+    "Location: (ilagay ang address)\n" +
+    "Services: 1-on-1 personal training, small group classes\n" +
+    "Prices: Trial session ₱500. 10-session package ₱8,000.\n" +
+    "Hours: Mon-Sat 6AM-9PM\n" +
+    "FAQ: Walang membership fee. Magdala ng tubig at towel.",
+  openai_model: "gpt-5.4-mini",
+  web_chat_enabled: "1",
+  reminder_24h: "Hi {name}! Reminder lang po: may session kayo sa {time}, sa {studio}. Kita-kits! Reply lang kung kailangan i-resched.",
+  reminder_2h: "Hi {name}! See you in 2 hours ({time}) sa {studio}. 💪",
+};
+
+// ---------- helpers ----------
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+const html = (body) => new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
+
+function fmtTime(ms) {
+  return new Date(ms).toLocaleString("en-PH", {
+    timeZone: TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+}
+// "2026-12-20T07:00" typed in Manila time -> epoch ms
+function manilaLocalToMs(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(s || "");
+  if (!m) return null;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - TZ_OFFSET_MS;
+}
+
+let schemaReady = false;
+async function ensureSchema(env) {
+  if (schemaReady) return;
+  const stmts = SCHEMA.split(";").map((s) => s.replace(/--.*$/gm, "").trim()).filter(Boolean);
+  await env.DB.batch(stmts.map((s) => env.DB.prepare(s)));
+  schemaReady = true;
+}
+
+async function getSettings(env) {
+  const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
+  const s = { ...DEFAULT_SETTINGS };
+  for (const r of results) s[r.key] = r.value;
+  return s;
+}
+
+async function getOrCreateLead(env, channel, externalId) {
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO leads (channel, external_id, created_at, last_msg_at) VALUES (?, ?, ?, ?)"
+  ).bind(channel, externalId, now, now).run();
+  return env.DB.prepare("SELECT * FROM leads WHERE channel = ? AND external_id = ?").bind(channel, externalId).first();
+}
+
+async function addMessage(env, leadId, role, content) {
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO messages (lead_id, role, content, created_at) VALUES (?, ?, ?, ?)").bind(leadId, role, content, now),
+    env.DB.prepare("UPDATE leads SET last_msg_at = ? WHERE id = ?").bind(now, leadId),
+  ]);
+}
+
+// ---------- Messenger ----------
+async function sendMessenger(env, psid, text, isReminder = false) {
+  if (!env.FB_PAGE_TOKEN) return { ok: false, error: "FB_PAGE_TOKEN not set" };
+  const base = env.GRAPH_BASE_URL || "https://graph.facebook.com";
+  const version = env.GRAPH_VERSION || "v23.0";
+  const body = { recipient: { id: psid }, message: { text } };
+  if (isReminder && env.MESSENGER_TAG) {
+    body.messaging_type = "MESSAGE_TAG";
+    body.tag = env.MESSENGER_TAG;
+  } else {
+    body.messaging_type = isReminder ? "UPDATE" : "RESPONSE";
+  }
+  const res = await fetch(`${base}/${version}/me/messages?access_token=${encodeURIComponent(env.FB_PAGE_TOKEN)}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  return res.ok ? { ok: true } : { ok: false, error: await res.text() };
+}
+
+async function verifyMetaSignature(env, request, raw) {
+  if (!env.FB_APP_SECRET) return true;
+  const sig = request.headers.get("x-hub-signature-256") || "";
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.FB_APP_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(raw));
+  const hex = [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return sig === "sha256=" + hex;
+}
+
+async function handleWebhookEvent(env, body) {
+  for (const entry of body.entry || []) {
+    for (const ev of entry.messaging || []) {
+      const text = ev.message && !ev.message.is_echo && ev.message.text;
+      if (!text) continue;
+      const lead = await getOrCreateLead(env, "messenger", ev.sender.id);
+      const reply = await botReply(env, lead, text);
+      if (reply) {
+        const r = await sendMessenger(env, ev.sender.id, reply);
+        if (!r.ok) console.log("messenger send failed", r.error);
+      }
+    }
+  }
+}
+
+// ---------- AI front desk ----------
+const TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "book_slot",
+      description: "Book an open slot for this person. Only call after you have their name, mobile number and they picked a slot.",
+      parameters: {
+        type: "object",
+        properties: {
+          slot_id: { type: "integer" },
+          name: { type: "string" },
+          phone: { type: "string" },
+        },
+        required: ["slot_id", "name", "phone"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "handoff_to_coach",
+      description: "Pass the chat to the human coach: question not answered by the studio info, complaint, injury/medical question, reschedule or cancel, or the person asks for a human.",
+      parameters: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
+    },
+  },
+];
+
+async function runTool(env, lead, name, args) {
+  if (name === "book_slot") {
+    const now = Date.now();
+    const r = await env.DB.prepare("UPDATE slots SET lead_id = ? WHERE id = ? AND lead_id IS NULL AND starts_at > ?")
+      .bind(lead.id, args.slot_id, now).run();
+    if (!r.meta.changes) return { ok: false, error: "Slot is no longer available." };
+    await env.DB.prepare("UPDATE leads SET name = ?, phone = ? WHERE id = ?").bind(args.name, args.phone, lead.id).run();
+    const slot = await env.DB.prepare("SELECT starts_at FROM slots WHERE id = ?").bind(args.slot_id).first();
+    return { ok: true, booked_time: fmtTime(slot.starts_at) };
+  }
+  if (name === "handoff_to_coach") {
+    await env.DB.prepare("UPDATE leads SET needs_human = 1, handoff_reason = ? WHERE id = ?").bind(args.reason || "", lead.id).run();
+    return { ok: true };
+  }
+  return { ok: false, error: "unknown tool" };
+}
+
+async function botReply(env, lead, text) {
+  text = String(text).slice(0, 1000);
+  await addMessage(env, lead.id, "user", text);
+  lead = await env.DB.prepare("SELECT * FROM leads WHERE id = ?").bind(lead.id).first();
+  if (lead.needs_human) return null; // coach is handling this chat
+
+  const s = await getSettings(env);
+  const now = Date.now();
+  const { results: open } = await env.DB.prepare(
+    "SELECT id, starts_at FROM slots WHERE lead_id IS NULL AND starts_at > ? AND starts_at < ? ORDER BY starts_at LIMIT 30"
+  ).bind(now + HOUR, now + 14 * 24 * HOUR).all();
+  const { results: mine } = await env.DB.prepare(
+    "SELECT starts_at FROM slots WHERE lead_id = ? AND starts_at > ? ORDER BY starts_at"
+  ).bind(lead.id, now).all();
+  const { results: history } = await env.DB.prepare(
+    "SELECT role, content FROM messages WHERE lead_id = ? ORDER BY id DESC LIMIT 20"
+  ).bind(lead.id).all();
+
+  const system = [
+    `You are the friendly front desk of ${s.studio_name}, a fitness studio in the Philippines.`,
+    "Reply in the same language the person uses (English, Tagalog or Taglish). Keep replies short (1-3 sentences), warm, no markdown.",
+    "Only use facts from STUDIO INFO. Never invent prices, schedules or promos. If you don't know, call handoff_to_coach and tell them the coach will reply soon.",
+    "Goal: book a trial/session. To book you need: their name, mobile number, and one slot from OPEN SLOTS. Then call book_slot and confirm the day and time.",
+    "For injuries or medical questions, reschedule/cancel requests, complaints, or if they ask for a person: call handoff_to_coach.",
+    `Current time: ${fmtTime(now)} (Manila).`,
+    `STUDIO INFO:\n${s.studio_info}`,
+    "OPEN SLOTS (id: time):\n" + (open.length ? open.map((o) => `${o.id}: ${fmtTime(o.starts_at)}`).join("\n") : "none right now, offer to have the coach message them"),
+    mine.length ? "THIS PERSON ALREADY BOOKED: " + mine.map((m) => fmtTime(m.starts_at)).join(", ") : "",
+    lead.name ? `Known name: ${lead.name}` : "",
+  ].filter(Boolean).join("\n\n");
+
+  const messages = [{ role: "system", content: system }, ...history.reverse().map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.content }))];
+
+  let reply;
+  try {
+    reply = await callOpenAI(env, s, lead, messages);
+  } catch (e) {
+    console.log("openai error", String(e));
+    reply = "Salamat sa message! Babalikan ka ng coach namin sa lalong madaling panahon. 🙏";
+    await env.DB.prepare("UPDATE leads SET needs_human = 1, handoff_reason = ? WHERE id = ?").bind("Bot error: " + String(e).slice(0, 200), lead.id).run();
+  }
+  await addMessage(env, lead.id, "assistant", reply);
+  return reply;
+}
+
+async function callOpenAI(env, s, lead, messages) {
+  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY not set");
+  const base = env.OPENAI_BASE_URL || "https://api.openai.com/v1";
+  for (let i = 0; i < 4; i++) {
+    const res = await fetch(`${base}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
+      body: JSON.stringify({ model: s.openai_model, messages, tools: TOOLS }),
+    });
+    if (!res.ok) throw new Error(`OpenAI ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const msg = (await res.json()).choices[0].message;
+    if (!msg.tool_calls || !msg.tool_calls.length) return (msg.content || "").trim() || "👍";
+    messages.push(msg);
+    for (const tc of msg.tool_calls) {
+      let args = {};
+      try { args = JSON.parse(tc.function.arguments || "{}"); } catch {}
+      const result = await runTool(env, lead, tc.function.name, args);
+      messages.push({ role: "tool", tool_call_id: tc.id, content: JSON.stringify(result) });
+    }
+  }
+  throw new Error("Too many tool rounds");
+}
+
+// ---------- reminders (cron) ----------
+async function sendReminders(env) {
+  const s = await getSettings(env);
+  const now = Date.now();
+  const { results } = await env.DB.prepare(
+    `SELECT slots.*, leads.channel, leads.external_id, leads.name FROM slots JOIN leads ON leads.id = slots.lead_id
+     WHERE slots.attendance IS NULL AND slots.starts_at > ? AND slots.starts_at <= ?
+       AND (slots.reminded_24 = 0 OR slots.reminded_2 = 0)`
+  ).bind(now, now + 24 * HOUR).all();
+  let sent = 0;
+  for (const r of results) {
+    const left = r.starts_at - now;
+    let kind = null;
+    if (left <= 2 * HOUR && !r.reminded_2) kind = "2h";
+    else if (left > 2 * HOUR && !r.reminded_24) kind = "24h";
+    if (!kind) continue;
+    if (kind === "24h" && left < 12 * HOUR) {
+      // booked less than 12h before the session: skip the 24h reminder, the 2h one still goes out
+      await env.DB.prepare("UPDATE slots SET reminded_24 = 1 WHERE id = ?").bind(r.id).run();
+      continue;
+    }
+    const tpl = kind === "2h" ? s.reminder_2h : s.reminder_24h;
+    const text = tpl.replaceAll("{name}", r.name || "").replaceAll("{time}", fmtTime(r.starts_at)).replaceAll("{studio}", s.studio_name);
+    let ok = true;
+    if (r.channel === "messenger") {
+      const res = await sendMessenger(env, r.external_id, text, true);
+      ok = res.ok;
+      if (!ok) console.log("reminder failed", r.id, res.error);
+    }
+    if (ok) await addMessage(env, r.lead_id, "assistant", text); // web chat sees it in its thread
+    const cols = kind === "2h" ? "reminded_2 = 1, reminded_24 = 1" : "reminded_24 = 1";
+    await env.DB.prepare(`UPDATE slots SET ${cols}, remind_failed = ? WHERE id = ?`).bind(ok ? 0 : 1, r.id).run();
+    if (ok) sent++;
+  }
+  return sent;
+}
+
+// ---------- admin API ----------
+function isAdmin(request, env) {
+  const auth = request.headers.get("authorization") || "";
+  return !!env.ADMIN_PASSWORD && auth === `Bearer ${env.ADMIN_PASSWORD}`;
+}
+
+async function adminApi(request, env, path) {
+  if (!isAdmin(request, env)) return json({ error: "unauthorized" }, 401);
+  const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
+  const now = Date.now();
+
+  if (path === "/api/admin/state") {
+    const settings = await getSettings(env);
+    const leads = (await env.DB.prepare("SELECT * FROM leads ORDER BY needs_human DESC, last_msg_at DESC LIMIT 200").all()).results;
+    const slots = (await env.DB.prepare(
+      `SELECT slots.*, leads.name, leads.phone, leads.channel FROM slots LEFT JOIN leads ON leads.id = slots.lead_id
+       WHERE slots.starts_at > ? ORDER BY slots.starts_at LIMIT 300`
+    ).bind(now - 14 * 24 * HOUR).all()).results.map((x) => ({ ...x, time: fmtTime(x.starts_at) }));
+    const checks = {
+      openai_key: !!env.OPENAI_API_KEY, fb_page_token: !!env.FB_PAGE_TOKEN,
+      fb_verify_token: !!env.FB_VERIFY_TOKEN, fb_app_secret: !!env.FB_APP_SECRET,
+    };
+    return json({ settings, leads, slots, checks, now });
+  }
+  if (path === "/api/admin/settings") {
+    const stmts = Object.keys(DEFAULT_SETTINGS).filter((k) => k in body).map((k) =>
+      env.DB.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(k, String(body[k])));
+    if (stmts.length) await env.DB.batch(stmts);
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/slots/add") {
+    const start = manilaLocalToMs(body.start);
+    if (!start) return json({ error: "bad date" }, 400);
+    const weeks = Math.min(Math.max(parseInt(body.weeks || 1, 10), 1), 12);
+    const stmts = [];
+    for (let w = 0; w < weeks; w++) stmts.push(env.DB.prepare("INSERT INTO slots (starts_at) VALUES (?)").bind(start + w * 7 * 24 * HOUR));
+    await env.DB.batch(stmts);
+    return json({ ok: true, added: weeks });
+  }
+  if (path === "/api/admin/slots/delete") {
+    await env.DB.prepare("DELETE FROM slots WHERE id = ? AND lead_id IS NULL").bind(body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/slots/attendance") {
+    const v = ["showed", "no_show"].includes(body.attendance) ? body.attendance : null;
+    await env.DB.prepare("UPDATE slots SET attendance = ? WHERE id = ?").bind(v, body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/slots/cancel") {
+    await env.DB.prepare("UPDATE slots SET lead_id = NULL, attendance = NULL, reminded_24 = 0, reminded_2 = 0, remind_failed = 0 WHERE id = ?").bind(body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/lead") {
+    const lead = await env.DB.prepare("SELECT * FROM leads WHERE id = ?").bind(body.id).first();
+    const msgs = (await env.DB.prepare("SELECT role, content, created_at FROM messages WHERE lead_id = ? ORDER BY id").bind(body.id).all()).results;
+    return json({ lead, messages: msgs });
+  }
+  if (path === "/api/admin/lead/reply") {
+    const lead = await env.DB.prepare("SELECT * FROM leads WHERE id = ?").bind(body.id).first();
+    if (!lead || !body.text) return json({ error: "missing" }, 400);
+    if (lead.channel === "messenger") {
+      const r = await sendMessenger(env, lead.external_id, body.text);
+      if (!r.ok) return json({ error: r.error }, 502);
+    }
+    await addMessage(env, lead.id, "coach", body.text);
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/lead/bot") {
+    // bot_on = true: hand the chat back to the bot
+    await env.DB.prepare("UPDATE leads SET needs_human = ?, handoff_reason = CASE WHEN ? = 0 THEN NULL ELSE handoff_reason END WHERE id = ?")
+      .bind(body.bot_on ? 0 : 1, body.bot_on ? 0 : 1, body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/run-reminders") {
+    return json({ ok: true, sent: await sendReminders(env) });
+  }
+  return json({ error: "not found" }, 404);
+}
+
+// ---------- router ----------
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    await ensureSchema(env);
+
+    if (path === "/" ) return Response.redirect(url.origin + "/admin", 302);
+    if (path === "/admin") return html(ADMIN_HTML);
+    if (path.startsWith("/api/admin/")) return adminApi(request, env, path);
+
+    // Messenger webhook
+    if (path === "/webhook" && request.method === "GET") {
+      const ok = url.searchParams.get("hub.mode") === "subscribe" && env.FB_VERIFY_TOKEN &&
+        url.searchParams.get("hub.verify_token") === env.FB_VERIFY_TOKEN;
+      return ok ? new Response(url.searchParams.get("hub.challenge")) : new Response("forbidden", { status: 403 });
+    }
+    if (path === "/webhook" && request.method === "POST") {
+      const raw = await request.text();
+      if (!(await verifyMetaSignature(env, request, raw))) return new Response("bad signature", { status: 403 });
+      let body;
+      try { body = JSON.parse(raw); } catch { return new Response("bad json", { status: 400 }); }
+      ctx.waitUntil(handleWebhookEvent(env, body));
+      return new Response("EVENT_RECEIVED");
+    }
+
+    // Web test chat (works like Messenger, for demos without a Page)
+    if (path === "/chat" || path.startsWith("/api/chat")) {
+      const s = await getSettings(env);
+      if (s.web_chat_enabled !== "1") return new Response("Web chat is off", { status: 404 });
+      if (path === "/chat") return html(CHAT_HTML.replaceAll("{{STUDIO}}", s.studio_name.replace(/[<>&"]/g, "")));
+      const sid = (url.searchParams.get("sid") || "").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64);
+      if (!sid) return json({ error: "sid" }, 400);
+      const lead = await getOrCreateLead(env, "web", sid);
+      if (path === "/api/chat/send" && request.method === "POST") {
+        const { text } = await request.json().catch(() => ({}));
+        if (!text) return json({ error: "text" }, 400);
+        await botReply(env, lead, text);
+      }
+      const msgs = (await env.DB.prepare("SELECT role, content FROM messages WHERE lead_id = ? ORDER BY id").bind(lead.id).all()).results;
+      return json({ messages: msgs });
+    }
+    return new Response("Not found", { status: 404 });
+  },
+
+  async scheduled(event, env, ctx) {
+    await ensureSchema(env);
+    ctx.waitUntil(sendReminders(env));
+  },
+};
