@@ -30,6 +30,13 @@ What it does:
 18. **CSV import** ng clients (name, phone, email, notes).
 19. **Install sa phone:** buksan ang /admin sa phone, tapos Add to Home Screen.
 
+**v4:**
+
+20. **English** ang buong dashboard, test chat, website at bot replies.
+21. **Left sidebar** para sa tabs (sa phone, nasa taas at puwedeng i-scroll).
+22. **Business name** sa Settings, lalabas sa sidebar, browser tab, test chat, website at install name.
+23. **Website funnel** (`/site`): headline, subheadline, offer, button text at thank-you message, ine-edit sa **Website** tab. Ang form (name, mobile, email, goal) ay pumapasok sa Leads bilang New, channel `website`.
+
 
 ## Files
 

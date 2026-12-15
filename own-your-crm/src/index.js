@@ -1,7 +1,7 @@
 // Own your CRM v1: Messenger AI front desk + booking + reminders + simple dashboard.
 // One Cloudflare Worker + one D1 database, deployed to each client's own Cloudflare account.
 import SCHEMA from "./schema.sql";
-import { ADMIN_HTML, CHAT_HTML, ICON_SVG } from "./pages.js";
+import { ADMIN_HTML, CHAT_HTML, ICON_SVG, SITE_HTML } from "./pages.js";
 
 const TZ = "Asia/Manila";
 const TZ_OFFSET_MS = 8 * 3600 * 1000; // Manila has no daylight saving
@@ -11,21 +11,29 @@ const METHODS = ["Cash", "GCash", "Maya", "Card", "Bank transfer"];
 const DEFAULT_SETTINGS = {
   studio_name: "Demo Fitness Studio",
   studio_info:
-    "Location: (ilagay ang address)\n" +
+    "Location: (add your address)\n" +
     "Services: 1-on-1 personal training, small group classes\n" +
     "Prices: Trial session ₱500. 10-session package ₱8,000.\n" +
     "Hours: Mon-Sat 6AM-9PM\n" +
-    "FAQ: Walang membership fee. Magdala ng tubig at towel.",
+    "FAQ: No membership fee. Bring water and a towel.",
   openai_model: "gpt-5.4-mini",
   web_chat_enabled: "1",
-  reminder_24h: "Hi {name}! Reminder lang po: may session kayo sa {time}, sa {studio}. Kita-kits! Reply lang kung kailangan i-resched.",
-  reminder_2h: "Hi {name}! See you in 2 hours ({time}) sa {studio}. 💪",
+  reminder_24h: "Hi {name}! Quick reminder: you have a session on {time} at {studio}. See you! Reply here if you need to reschedule.",
+  reminder_2h: "Hi {name}! See you in 2 hours ({time}) at {studio}. 💪",
   brand_niche: "",
   brand_audience: "",
   brand_voice: "",
   brand_offer: "",
   bot_mode: "auto", // auto = bot replies, draft = coach approves each reply, off = coach replies
+  // Website funnel page (/site)
+  site_enabled: "1",
+  site_headline: "Get fit with a coach who knows your goals",
+  site_subheadline: "1-on-1 and small group training. Book your first session today.",
+  site_offer: "Free fitness assessment\nA plan made for your goal\nFriendly coaches, no judgment",
+  site_cta: "Claim my free trial",
+  site_thanks: "Thanks! We got your details. Our coach will message you soon.",
 };
+const escHtml = (v) => String(v ?? "").replace(/[&<>"'\\`$]/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const STAGES = ["new", "contacted", "booked", "showed", "lost"];
 const manilaDay = (ms = Date.now()) => new Date(ms + TZ_OFFSET_MS).toISOString().slice(0, 10);
 const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
@@ -182,7 +190,7 @@ async function botReply(env, lead, text) {
 
   const s = await getSettings(env);
   if (s.bot_mode === "off") {
-    await env.DB.prepare("UPDATE leads SET needs_human = 1, handoff_reason = ? WHERE id = ?").bind("Bot naka-Off", lead.id).run();
+    await env.DB.prepare("UPDATE leads SET needs_human = 1, handoff_reason = ? WHERE id = ?").bind("Bot is Off", lead.id).run();
     return null;
   }
   const draft = s.bot_mode === "draft";
@@ -199,7 +207,7 @@ async function botReply(env, lead, text) {
 
   const system = [
     `You are the friendly front desk of ${s.studio_name}, a fitness studio in the Philippines.`,
-    "Reply in the same language the person uses (English, Tagalog or Taglish). Keep replies short (1-3 sentences), warm, no markdown.",
+    "Reply in English. Keep replies short (1-3 sentences), warm, no markdown.",
     "Only use facts from STUDIO INFO. Never invent prices, schedules or promos. If you don't know, call handoff_to_coach and tell them the coach will reply soon.",
     draft
       ? "Goal: help them pick a slot from OPEN SLOTS and get their name and mobile number. You cannot book: say the coach will confirm the booking."
@@ -219,7 +227,7 @@ async function botReply(env, lead, text) {
     reply = await callOpenAI(env, s, lead, messages, draft ? TOOLS.filter((t) => t.function.name !== "book_slot") : TOOLS);
   } catch (e) {
     console.log("openai error", String(e));
-    reply = "Salamat sa message! Babalikan ka ng coach namin sa lalong madaling panahon. 🙏";
+    reply = "Thanks for your message! Our coach will get back to you as soon as possible. 🙏";
     await env.DB.prepare("UPDATE leads SET needs_human = 1, handoff_reason = ? WHERE id = ?").bind("Bot error: " + String(e).slice(0, 200), lead.id).run();
   }
   if (draft) {
@@ -289,7 +297,7 @@ function nutritionPrompt(c, b) {
 // ---------- Content (from CoachCreator AI) ----------
 const CONTENT_RULES =
   "You are a social media content strategist for Filipino fitness coaches and studios, writing a DRAFT the coach will review. " +
-  "Write in natural Taglish unless the brand voice says otherwise. Plain text only: no markdown symbols (#, *, |), use short lines and dashes. " +
+  "Write in clear, natural English unless the brand voice says otherwise. Plain text only: no markdown symbols (#, *, |), use short lines and dashes. " +
   "Be practical for one coach filming on a phone. No fake claims, no guaranteed results, no medical advice.";
 const brandText = (s) =>
   field("Business", s.studio_name) + field("Niche", s.brand_niche) + field("Target audience", s.brand_audience) +
@@ -440,7 +448,7 @@ async function adminApi(request, env, path) {
   // ----- v2: clients, packages, credits -----
   if (path === "/api/admin/clients/save") {
     const name = String(body.name || "").trim();
-    if (!name) return json({ error: "Kailangan ng pangalan" }, 400);
+    if (!name) return json({ error: "Name is required" }, 400);
     if (body.id) {
       await env.DB.prepare("UPDATE clients SET name = ?, phone = ?, email = ?, notes = ? WHERE id = ?")
         .bind(name, body.phone || null, body.email || null, body.notes || null, body.id).run();
@@ -478,25 +486,25 @@ async function adminApi(request, env, path) {
   }
   if (path === "/api/admin/clients/buy") {
     const pkg = await env.DB.prepare("SELECT * FROM packages WHERE id = ?").bind(body.package_id).first();
-    if (!pkg) return json({ error: "Walang package" }, 400);
+    if (!pkg) return json({ error: "Package not found" }, 400);
     const paid = body.amount_paid === "" || body.amount_paid == null ? pkg.price : parseInt(body.amount_paid, 10) || 0;
     const method = METHODS.includes(body.method) ? body.method : "Cash";
     const lr = await env.DB.prepare("INSERT INTO credit_ledger (client_id, change, reason, package_id, amount_paid, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(body.client_id, pkg.sessions, "Bumili: " + pkg.name + " (" + method + ")", pkg.id, paid, now).run();
+      .bind(body.client_id, pkg.sessions, "Bought: " + pkg.name + " (" + method + ")", pkg.id, paid, now).run();
     await env.DB.prepare("INSERT INTO sales (client_id, item, amount, method, ledger_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(body.client_id, pkg.name, paid, method, lr.meta.last_row_id, now).run();
     return json({ ok: true });
   }
   if (path === "/api/admin/clients/adjust") {
     const change = parseInt(body.change, 10);
-    if (!change) return json({ error: "Lagyan ng bilang (hal. 1 o -1)" }, 400);
+    if (!change) return json({ error: "Enter a number (e.g. 1 or -1)" }, 400);
     await env.DB.prepare("INSERT INTO credit_ledger (client_id, change, reason, created_at) VALUES (?, ?, ?, ?)")
       .bind(body.client_id, change, body.reason || "Manual adjustment", now).run();
     return json({ ok: true });
   }
   if (path === "/api/admin/packages/save") {
     const sessions = parseInt(body.sessions, 10), price = parseInt(body.price, 10);
-    if (!body.name || !(sessions > 0) || !(price >= 0)) return json({ error: "Kulang ang detalye" }, 400);
+    if (!body.name || !(sessions > 0) || !(price >= 0)) return json({ error: "Some details are missing" }, 400);
     await env.DB.prepare("INSERT INTO packages (name, sessions, price, valid_days) VALUES (?, ?, ?, ?)")
       .bind(String(body.name), sessions, price, parseInt(body.valid_days, 10) || null).run();
     return json({ ok: true });
@@ -508,19 +516,19 @@ async function adminApi(request, env, path) {
   if (path === "/api/admin/slots/book") {
     const r = await env.DB.prepare("UPDATE slots SET client_id = ? WHERE id = ? AND lead_id IS NULL AND client_id IS NULL")
       .bind(body.client_id, body.slot_id).run();
-    return r.meta.changes ? json({ ok: true }) : json({ error: "May naka-book na sa slot na ito" }, 409);
+    return r.meta.changes ? json({ ok: true }) : json({ error: "This slot is already booked" }, 409);
   }
   // ----- v2: AI plans (workout program, nutrition) -----
   if (path === "/api/admin/plans/generate") {
     const client = await env.DB.prepare("SELECT * FROM clients WHERE id = ?").bind(body.client_id).first();
-    if (!client) return json({ error: "Walang client" }, 404);
+    if (!client) return json({ error: "Client not found" }, 404);
     const kind = body.kind === "nutrition" ? "nutrition" : "workout";
     const prompt = kind === "workout" ? workoutPrompt(client, body) : nutritionPrompt(client, body);
     let content;
     try {
       content = await askOpenAI(env, (await getSettings(env)).openai_model, prompt);
     } catch (e) {
-      return json({ error: "Hindi nakagawa ng plan: " + String(e).slice(0, 200) }, 502);
+      return json({ error: "Could not create the plan: " + String(e).slice(0, 200) }, 502);
     }
     const title = kind === "workout" ? `${body.goal || "Program"} · ${body.days || 3}x/week · ${body.weeks || 4} weeks` : `Nutrition · ${body.goal || ""}`;
     const r = await env.DB.prepare("INSERT INTO plans (client_id, kind, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -538,7 +546,7 @@ async function adminApi(request, env, path) {
   // ----- v2: habits -----
   if (path === "/api/admin/habits/add") {
     const name = String(body.name || "").trim();
-    if (!name) return json({ error: "Lagyan ng habit" }, 400);
+    if (!name) return json({ error: "Enter a habit" }, 400);
     await env.DB.prepare("INSERT INTO habits (client_id, name, created_at) VALUES (?, ?, ?)").bind(body.client_id, name, now).run();
     return json({ ok: true });
   }
@@ -555,7 +563,7 @@ async function adminApi(request, env, path) {
   // ----- v2: POS -----
   if (path === "/api/admin/sales/add") {
     const amount = parseInt(body.amount, 10);
-    if (!body.item || !(amount >= 0)) return json({ error: "Lagyan ng item at halaga" }, 400);
+    if (!body.item || !(amount >= 0)) return json({ error: "Enter an item and amount" }, 400);
     const method = METHODS.includes(body.method) ? body.method : "Cash";
     await env.DB.prepare("INSERT INTO sales (client_id, item, amount, method, created_at) VALUES (?, ?, ?, ?, ?)")
       .bind(body.client_id || null, String(body.item), amount, method, now).run();
@@ -599,7 +607,7 @@ async function adminApi(request, env, path) {
     try {
       content = await askOpenAI(env, s.openai_model, prompt, CONTENT_RULES);
     } catch (e) {
-      return json({ error: "Hindi nakagawa: " + String(e).slice(0, 200) }, 502);
+      return json({ error: "Could not create it: " + String(e).slice(0, 200) }, 502);
     }
     const title = kind === "plan" ? "30-day content plan" : (body.topic || "Reel script");
     const r = await env.DB.prepare(
@@ -623,7 +631,7 @@ async function adminApi(request, env, path) {
   // ----- v3 (from Toothful CRM): lead pipeline, drafts -----
   if (path === "/api/admin/leads/add") {
     const name = String(body.name || "").trim();
-    if (!name) return json({ error: "Kailangan ng pangalan" }, 400);
+    if (!name) return json({ error: "Name is required" }, 400);
     const r = await env.DB.prepare(
       "INSERT INTO leads (channel, external_id, name, phone, source, notes, stage, created_at, last_msg_at) VALUES ('manual', ?, ?, ?, ?, ?, 'new', ?, ?)"
     ).bind(crypto.randomUUID(), name, body.phone || null, body.source || null, body.notes || null, now, now).run();
@@ -636,7 +644,7 @@ async function adminApi(request, env, path) {
   }
   if (path === "/api/admin/lead/draft") {
     const lead = await env.DB.prepare("SELECT * FROM leads WHERE id = ?").bind(body.id).first();
-    if (!lead || !lead.draft_text) return json({ error: "Walang draft" }, 400);
+    if (!lead || !lead.draft_text) return json({ error: "No draft" }, 400);
     if (body.send) {
       const text = String(body.text || lead.draft_text);
       if (lead.channel === "messenger") {
@@ -682,7 +690,7 @@ async function adminApi(request, env, path) {
   // ----- v3: inventory -----
   if (path === "/api/admin/inventory/save") {
     const name = String(body.name || "").trim();
-    if (!name) return json({ error: "Lagyan ng pangalan ng item" }, 400);
+    if (!name) return json({ error: "Enter an item name" }, 400);
     const vals = [name, body.category || null, num(body.reorder_level) ?? 0, isDay(body.expiry) ? body.expiry : null];
     if (body.id) await env.DB.prepare("UPDATE inventory SET name = ?, category = ?, reorder_level = ?, expiry = ? WHERE id = ?").bind(...vals, body.id).run();
     else await env.DB.prepare("INSERT INTO inventory (name, category, reorder_level, expiry, qty, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(...vals, num(body.qty) ?? 0, now).run();
@@ -690,7 +698,7 @@ async function adminApi(request, env, path) {
   }
   if (path === "/api/admin/inventory/stock") {
     const change = num(body.change);
-    if (!change) return json({ error: "Lagyan ng bilang (hal. 10 o -2)" }, 400);
+    if (!change) return json({ error: "Enter a number (e.g. 10 or -2)" }, 400);
     await env.DB.prepare("UPDATE inventory SET qty = MAX(qty + ?, 0) WHERE id = ?").bind(change, body.id).run();
     return json({ ok: true });
   }
@@ -713,6 +721,30 @@ export default {
 
     if (path === "/" ) return Response.redirect(url.origin + "/admin", 302);
     if (path === "/admin") return html(ADMIN_HTML);
+    // Website funnel: public landing page + lead form that feeds the Leads pipeline
+    if (path === "/site" || path === "/api/site/lead") {
+      const s = await getSettings(env);
+      if (s.site_enabled !== "1") return new Response("Not found", { status: 404 });
+      if (path === "/site") {
+        const offer = s.site_offer.split("\n").map((x) => x.trim()).filter(Boolean).map((x) => "<li>" + escHtml(x) + "</li>").join("");
+        const fill = { STUDIO: s.studio_name, HEADLINE: s.site_headline, SUB: s.site_subheadline, CTA: s.site_cta, THANKS: s.site_thanks };
+        let page = SITE_HTML.replace("{{OFFER}}", offer);
+        for (const [k, v] of Object.entries(fill)) page = page.replaceAll("{{" + k + "}}", escHtml(v));
+        return html(page);
+      }
+      if (request.method !== "POST") return json({ error: "POST only" }, 405);
+      const b = await request.json().catch(() => ({}));
+      if (b.website) return json({ ok: true }); // hidden field filled = bot spam, ignore
+      const name = String(b.name || "").trim().slice(0, 100), phone = String(b.phone || "").trim().slice(0, 30);
+      if (!name || !phone) return json({ error: "Name and mobile number are required" }, 400);
+      const email = String(b.email || "").trim().slice(0, 120), goal = String(b.goal || "").trim().slice(0, 500);
+      const notes = [email && "Email: " + email, goal && "Goal: " + goal].filter(Boolean).join(" · ") || null;
+      const now = Date.now();
+      await env.DB.prepare(
+        "INSERT INTO leads (channel, external_id, name, phone, source, notes, stage, created_at, last_msg_at) VALUES ('website', ?, ?, ?, 'Website', ?, 'new', ?, ?)"
+      ).bind(crypto.randomUUID(), name, phone, notes, now, now).run();
+      return json({ ok: true });
+    }
     if (path === "/manifest.webmanifest") {
       const s = await getSettings(env);
       return new Response(JSON.stringify({
