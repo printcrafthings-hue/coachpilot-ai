@@ -18,12 +18,12 @@ label{font-size:13px;color:#555;display:block;margin:10px 0 4px}.tag{font-size:1
 export const ADMIN_HTML = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dashboard</title><style>${STYLE}</style></head><body>
 <header><h1 id="title">Dashboard</h1><nav id="nav" hidden>
-<button data-t="leads" class="on">Leads</button><button data-t="bookings">Bookings</button><button data-t="clients">Clients</button><button data-t="slots">Open slots</button><button data-t="settings">Settings</button>
+<button data-t="leads" class="on">Leads</button><button data-t="bookings">Bookings</button><button data-t="clients">Clients</button><button data-t="sales">Sales</button><button data-t="slots">Open slots</button><button data-t="settings">Settings</button>
 </nav></header>
 <main>
 <div id="login" class="card"><label>Password</label><input id="pw" type="password"><br><br><button class="b" id="loginBtn">Log in</button> <span id="loginErr" class="muted"></span></div>
 <div id="app" hidden>
- <section id="t-leads"></section><section id="t-bookings" hidden></section><section id="t-clients" hidden></section><section id="t-slots" hidden></section><section id="t-settings" hidden></section>
+ <section id="t-leads"></section><section id="t-bookings" hidden></section><section id="t-clients" hidden></section><section id="t-sales" hidden></section><section id="t-slots" hidden></section><section id="t-settings" hidden></section>
 </div>
 </main>
 <script>
@@ -73,6 +73,7 @@ function render(){const L=S.leads,need=L.filter(l=>l.needs_human).length;documen
  '<div class="card"><table><tr><th>Client</th><th>Credits</th><th></th></tr>'+S.clients.map(c=>'<tr><td>'+esc(c.name)+'<br><span class="muted">'+esc(c.phone||'')+'</span></td><td>'+(c.credits>0?'<span class="tag green">'+c.credits+'</span>':'<span class="tag red">'+c.credits+'</span>')+'</td><td><button class="s" onclick="showClient('+c.id+')">Buksan</button></td></tr>').join('')+'</table>'+(S.clients.length?'':'<p class="muted">Wala pang client. Automatic na nagiging client ang nagbu-book sa chat.</p>')+'</div><div id="clientBox"></div>'+
  '<div class="card"><b>Packages</b><table><tr><th>Package</th><th>Sessions</th><th>Presyo</th><th>Valid</th><th></th></tr>'+S.packages.map(p=>'<tr><td>'+esc(p.name)+'</td><td>'+p.sessions+'</td><td>₱'+p.price.toLocaleString()+'</td><td>'+(p.valid_days?p.valid_days+' araw':'—')+'</td><td><button class="s" onclick="delPkg('+p.id+')">Tanggalin</button></td></tr>').join('')+'</table>'+
  '<div class="row"><div><label>Pangalan ng package</label><input id="np_name" placeholder="hal. 10 Sessions"></div><div><label>Ilang sessions</label><input id="np_sessions" type="number" min="1"></div><div><label>Presyo (₱)</label><input id="np_price" type="number" min="0"></div><div><label>Valid ilang araw (optional)</label><input id="np_days" type="number" min="1"></div><div style="flex:0"><button class="b" onclick="newPkg()">Add</button></div></div></div>';
+ renderSales();
  const st=S.settings,c=S.checks,ok=v=>v?'<span class="tag green">set</span>':'<span class="tag red">wala pa</span>';
  document.getElementById('t-settings').innerHTML='<div class="card"><label>Pangalan ng studio</label><input id="s_name" value="'+esc(st.studio_name)+'">'+
  '<label>Studio info at FAQ (dito kumukuha ng sagot ang bot: presyo, schedule, location)</label><textarea id="s_info">'+esc(st.studio_info)+'</textarea>'+
@@ -91,12 +92,21 @@ async function showLead(id){openLead=id;const d=await api('lead',{id});const l=d
  '<div class="row" style="margin-top:8px"><div><input id="replyText" placeholder="Sagot mo bilang coach"></div><div style="flex:0"><button class="b" onclick="reply('+id+')">Send</button></div></div></div>';
  document.getElementById('leadBox').scrollIntoView({block:'nearest'})}
 let openClient=null;
+const peso=n=>'₱'+Number(n||0).toLocaleString();
+async function renderSales(){const d=await api('sales');const co='<option value="">(walang client)</option>'+S.clients.map(c=>'<option value="'+c.id+'">'+esc(c.name)+'</option>').join('');
+ if(document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#t-sales'))return;
+ document.getElementById('t-sales').innerHTML='<div class="card"><b>Ngayong araw:</b> '+peso(d.today)+' · <b>Ngayong buwan:</b> '+peso(d.month)+'<br><span class="muted">'+d.byMethod.map(m=>esc(m.method)+' '+peso(m.total)+' ('+m.n+')').join(' · ')+'</span></div>'+
+ '<div class="card"><b>Bagong benta</b> <span class="muted">(para sa package, gamitin ang Bentahan sa Clients para madagdag ang credits)</span><div class="row"><div><label>Item</label><input id="s_item" placeholder="hal. Drop-in session, tubig, t-shirt"></div><div><label>Halaga (₱)</label><input id="s_amt" type="number" min="0"></div>'+
+ '<div><label>Paano nagbayad</label><select id="s_method">'+d.methods.map(m=>'<option>'+m+'</option>').join('')+'</select></div><div><label>Client (optional)</label><select id="s_client">'+co+'</select></div><div style="flex:0"><button class="b" onclick="addSale()">Add</button></div></div></div>'+
+ '<div class="card"><table><tr><th>Petsa</th><th>Item</th><th>Client</th><th>Paraan</th><th>Halaga</th><th></th></tr>'+d.list.map(x=>'<tr><td class="muted">'+esc(x.time)+'</td><td>'+esc(x.item)+'</td><td>'+esc(x.client_name||'')+'</td><td>'+esc(x.method)+'</td><td><b>'+peso(x.amount)+'</b></td><td><button class="s" onclick="delSale('+x.id+')">Tanggalin</button></td></tr>').join('')+'</table>'+(d.list.length?'':'<p class="muted">Wala pang benta.</p>')+'</div>'}
+async function addSale(){const r=await api('sales/add',{item:s_item.value,amount:s_amt.value,method:s_method.value,client_id:s_client.value});if(r.error){alert(r.error);return}document.activeElement.blur();await load()}
+async function delSale(id){if(confirm('Tanggalin ang benta? Kung package ito, babawiin din ang credits.')){await api('sales/delete',{id});await load()}}
 async function showClient(id){openClient=id;const d=await api('clients/get',{id});const c=d.client;
  const pk=S.packages.map(p=>'<option value="'+p.id+'" data-price="'+p.price+'">'+esc(p.name)+' · '+p.sessions+' sessions · ₱'+p.price.toLocaleString()+'</option>').join('');
  document.getElementById('clientBox').innerHTML='<div class="card" style="border-left:4px solid #22c55e"><b>'+esc(c.name)+'</b> · Credits: <b>'+d.credits+'</b>'+
  '<div class="row"><div><label>Pangalan</label><input id="ec_name" value="'+esc(c.name)+'"></div><div><label>Number</label><input id="ec_phone" value="'+esc(c.phone||'')+'"></div><div><label>Email</label><input id="ec_email" value="'+esc(c.email||'')+'"></div></div>'+
  '<label>Notes (goal, injuries, atbp.)</label><textarea id="ec_notes" style="min-height:70px">'+esc(c.notes||'')+'</textarea><br><button class="s" onclick="saveClient('+c.id+')">Save details</button>'+
- '<div class="row" style="margin-top:12px"><div><label>Magbenta ng package</label><select id="bp_pkg">'+(pk||'<option value="">Gumawa muna ng package sa ibaba</option>')+'</select></div><div><label>Binayad (₱, blank = buong presyo)</label><input id="bp_paid" type="number" min="0"></div><div style="flex:0"><button class="b" onclick="buyPkg('+c.id+')">Bentahan</button></div></div>'+
+ '<div class="row" style="margin-top:12px"><div><label>Magbenta ng package</label><select id="bp_pkg">'+(pk||'<option value="">Gumawa muna ng package sa ibaba</option>')+'</select></div><div><label>Binayad (₱, blank = buong presyo)</label><input id="bp_paid" type="number" min="0"></div><div><label>Paano nagbayad</label><select id="bp_method">'+['Cash','GCash','Maya','Card','Bank transfer'].map(m=>'<option>'+m+'</option>').join('')+'</select></div><div style="flex:0"><button class="b" onclick="buyPkg('+c.id+')">Bentahan</button></div></div>'+
  '<div class="row"><div><label>Dagdag/bawas na credits (hal. 1 o -1)</label><input id="adj_n" type="number"></div><div><label>Dahilan</label><input id="adj_r"></div><div style="flex:0"><button class="s" onclick="adjust('+c.id+')">Save</button></div></div>'+
  '<label>Credit history</label><table>'+d.ledger.map(l=>'<tr><td class="muted">'+new Date(l.created_at).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'})+'</td><td>'+esc(l.reason||'')+(l.amount_paid!=null?' · ₱'+Number(l.amount_paid).toLocaleString():'')+(l.package_id&&l.valid_days?' · valid hanggang '+new Date(l.created_at+l.valid_days*864e5).toLocaleDateString('en-PH',{timeZone:'Asia/Manila'}):'')+'</td><td><b>'+(l.change>0?'+':'')+l.change+'</b></td></tr>').join('')+'</table>'+
  '<label>Bookings</label><table>'+d.bookings.map(b=>'<tr><td>'+esc(b.time)+'</td><td>'+(b.attendance==='showed'?'Sumipot':b.attendance==='no_show'?'No-show':'')+'</td></tr>').join('')+'</table></div>'+
@@ -135,7 +145,7 @@ async function delPlan(id){if(confirm('Tanggalin ang plan na ito?')){await api('
 function printPlan(id){const t=document.getElementById('plan'+id).value,w=window.open('');w.document.write('<pre style="font:14px/1.5 system-ui;white-space:pre-wrap;padding:24px"></pre>');w.document.querySelector('pre').textContent=t;w.print()}
 async function newClient(){const n=nc_name.value.trim();if(!n)return;const r=await api('clients/save',{name:n,phone:nc_phone.value});openClient=r.id;await load()}
 async function saveClient(id){const r=await api('clients/save',{id,name:ec_name.value,phone:ec_phone.value,email:ec_email.value,notes:ec_notes.value});if(r.error)alert(r.error);await load()}
-async function buyPkg(id){if(!bp_pkg.value)return;const r=await api('clients/buy',{client_id:id,package_id:bp_pkg.value,amount_paid:bp_paid.value});if(r.error)alert(r.error);await load()}
+async function buyPkg(id){if(!bp_pkg.value)return;const r=await api('clients/buy',{client_id:id,package_id:bp_pkg.value,amount_paid:bp_paid.value,method:bp_method.value});if(r.error)alert(r.error);await load()}
 async function adjust(id){const r=await api('clients/adjust',{client_id:id,change:adj_n.value,reason:adj_r.value});if(r.error)alert(r.error);await load()}
 async function newPkg(){const r=await api('packages/save',{name:np_name.value,sessions:np_sessions.value,price:np_price.value,valid_days:np_days.value});if(r.error)alert(r.error);await load()}
 async function delPkg(id){if(confirm('Tanggalin ang package? Hindi maaapektuhan ang nabiling credits.')){await api('packages/delete',{id});await load()}}

@@ -6,6 +6,7 @@ import { ADMIN_HTML, CHAT_HTML } from "./pages.js";
 const TZ = "Asia/Manila";
 const TZ_OFFSET_MS = 8 * 3600 * 1000; // Manila has no daylight saving
 const HOUR = 3600 * 1000;
+const METHODS = ["Cash", "GCash", "Maya", "Card", "Bank transfer"];
 
 const DEFAULT_SETTINGS = {
   studio_name: "Demo Fitness Studio",
@@ -41,7 +42,7 @@ function manilaLocalToMs(s) {
 let schemaReady = false;
 async function ensureSchema(env) {
   if (schemaReady) return;
-  const stmts = SCHEMA.split(";").map((s) => s.replace(/--.*$/gm, "").trim()).filter(Boolean);
+  const stmts = SCHEMA.replace(/--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean);
   const create = stmts.filter((s) => !/^ALTER/i.test(s));
   await env.DB.batch(create.map((s) => env.DB.prepare(s)));
   for (const s of stmts.filter((s) => /^ALTER/i.test(s))) {
@@ -424,8 +425,11 @@ async function adminApi(request, env, path) {
     const pkg = await env.DB.prepare("SELECT * FROM packages WHERE id = ?").bind(body.package_id).first();
     if (!pkg) return json({ error: "Walang package" }, 400);
     const paid = body.amount_paid === "" || body.amount_paid == null ? pkg.price : parseInt(body.amount_paid, 10) || 0;
-    await env.DB.prepare("INSERT INTO credit_ledger (client_id, change, reason, package_id, amount_paid, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(body.client_id, pkg.sessions, "Bumili: " + pkg.name, pkg.id, paid, now).run();
+    const method = METHODS.includes(body.method) ? body.method : "Cash";
+    const lr = await env.DB.prepare("INSERT INTO credit_ledger (client_id, change, reason, package_id, amount_paid, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(body.client_id, pkg.sessions, "Bumili: " + pkg.name + " (" + method + ")", pkg.id, paid, now).run();
+    await env.DB.prepare("INSERT INTO sales (client_id, item, amount, method, ledger_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(body.client_id, pkg.name, paid, method, lr.meta.last_row_id, now).run();
     return json({ ok: true });
   }
   if (path === "/api/admin/clients/adjust") {
@@ -492,6 +496,35 @@ async function adminApi(request, env, path) {
     const r = await env.DB.prepare("DELETE FROM habit_logs WHERE habit_id = ? AND day = ?").bind(body.habit_id, body.day).run();
     if (!r.meta.changes) await env.DB.prepare("INSERT INTO habit_logs (habit_id, day) VALUES (?, ?)").bind(body.habit_id, body.day).run();
     return json({ ok: true, done: !r.meta.changes });
+  }
+  // ----- v2: POS -----
+  if (path === "/api/admin/sales/add") {
+    const amount = parseInt(body.amount, 10);
+    if (!body.item || !(amount >= 0)) return json({ error: "Lagyan ng item at halaga" }, 400);
+    const method = METHODS.includes(body.method) ? body.method : "Cash";
+    await env.DB.prepare("INSERT INTO sales (client_id, item, amount, method, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(body.client_id || null, String(body.item), amount, method, now).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/sales/delete") {
+    const sale = await env.DB.prepare("SELECT * FROM sales WHERE id = ?").bind(body.id).first();
+    if (sale && sale.ledger_id) await env.DB.prepare("DELETE FROM credit_ledger WHERE id = ?").bind(sale.ledger_id).run();
+    await env.DB.prepare("DELETE FROM sales WHERE id = ?").bind(body.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/sales") {
+    // Manila day and month boundaries
+    const m = new Date(now + TZ_OFFSET_MS);
+    const dayStart = Date.UTC(m.getUTCFullYear(), m.getUTCMonth(), m.getUTCDate()) - TZ_OFFSET_MS;
+    const monthStart = Date.UTC(m.getUTCFullYear(), m.getUTCMonth(), 1) - TZ_OFFSET_MS;
+    const list = (await env.DB.prepare(
+      "SELECT sales.*, clients.name AS client_name FROM sales LEFT JOIN clients ON clients.id = sales.client_id ORDER BY sales.id DESC LIMIT 200"
+    ).all()).results.map((x) => ({ ...x, time: fmtTime(x.created_at) }));
+    const byMethod = (await env.DB.prepare("SELECT method, SUM(amount) AS total, COUNT(*) AS n FROM sales WHERE created_at >= ? GROUP BY method")
+      .bind(monthStart).all()).results;
+    const today = (await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS t FROM sales WHERE created_at >= ?").bind(dayStart).first()).t;
+    const month = byMethod.reduce((a, r) => a + r.total, 0);
+    return json({ list, byMethod, today, month, methods: METHODS });
   }
   if (path === "/api/admin/run-reminders") {
     return json({ ok: true, sent: await sendReminders(env) });

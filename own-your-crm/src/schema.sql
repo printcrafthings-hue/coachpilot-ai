@@ -59,3 +59,10 @@ CREATE TABLE IF NOT EXISTS habit_logs (
   habit_id INTEGER NOT NULL, day TEXT NOT NULL,   -- 'YYYY-MM-DD' Manila date
   PRIMARY KEY (habit_id, day)
 );
+-- v2: POS (record of sales, no online payment gateway)
+CREATE TABLE IF NOT EXISTS sales (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER, item TEXT NOT NULL, amount INTEGER NOT NULL, method TEXT NOT NULL,
+  ledger_id INTEGER, created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_sales_time ON sales(created_at);
